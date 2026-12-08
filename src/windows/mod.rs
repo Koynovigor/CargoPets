@@ -1,6 +1,8 @@
 mod art;
 mod autostart;
 mod brand;
+mod desktop;
+mod frame_clock;
 mod menu;
 mod pointer;
 mod preferences;
@@ -19,15 +21,15 @@ use windows_sys::{
         UI::{
             HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-                GetSystemMetrics, IDC_ARROW, KillTimer, LoadCursorW, MA_NOACTIVATE, MB_ICONERROR,
-                MSG, MessageBoxW, PA_NOACTIVATE, PostMessageW, PostQuitMessage, RegisterClassW,
-                SM_CXDRAG, SM_CYDRAG, SPI_GETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-                SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowPos, ShowWindow,
-                SystemParametersInfoW, TranslateMessage, WM_APP, WM_CANCELMODE, WM_CLOSE,
-                WM_DESTROY, WM_MOUSEACTIVATE, WM_POINTERACTIVATE, WM_POINTERCAPTURECHANGED,
-                WM_POINTERDOWN, WM_POINTERUP, WM_POINTERUPDATE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
-                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetSystemMetrics,
+                IDC_ARROW, LoadCursorW, MA_NOACTIVATE, MB_ICONERROR, MSG, MessageBoxW,
+                PA_NOACTIVATE, PostMessageW, PostQuitMessage, RegisterClassW, SM_CXDRAG, SM_CYDRAG,
+                SPI_GETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE,
+                SWP_NOZORDER, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
+                WM_APP, WM_CANCELMODE, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+                WM_MOUSEACTIVATE, WM_POINTERACTIVATE, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN,
+                WM_POINTERUP, WM_POINTERUPDATE, WM_QUIT, WM_SETTINGCHANGE, WNDCLASSW,
+                WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
@@ -38,13 +40,13 @@ use crate::pet::{Action, Frame, Pet, Point, Size};
 
 use self::{
     art::Surface,
+    frame_clock::FrameClock,
     menu::{Content, Event, Panel},
     tray::Tray,
 };
 
 const TITLE: windows_sys::core::PCWSTR = w!("CargoPets");
 const CLASS: windows_sys::core::PCWSTR = w!("CargoPets.Pet");
-const TICK: usize = 1;
 const CANCEL_PRESS: u32 = WM_APP;
 
 /// Действие точки входа после закрытия ресурсов текущего экземпляра.
@@ -75,6 +77,7 @@ pub(super) fn run() -> io::Result<Exit> {
     let mut surface = Surface::new()?;
     let window = Window::new(origin, saved_size)?;
     let hwnd = window.0;
+    let _watch = desktop::Watch::new(hwnd)?;
 
     // SAFETY: GetSystemMetrics принимает идентификаторы метрик Win32 без указателей.
     let threshold = unsafe {
@@ -84,146 +87,163 @@ pub(super) fn run() -> io::Result<Exit> {
         )
     };
 
-    let mut pet = Pet::new(origin, threshold, saved_size);
-    let mut shown = pet.view(Duration::ZERO).frame;
+    let mut pet = Pet::new(origin, threshold, saved_size, desktop::snapshot()?);
+    let initial = pet.view(Duration::ZERO);
+    let mut shown = initial.frame;
     surface.show(hwnd, shown)?;
     // SAFETY: Окно принадлежит текущему потоку и содержит первый готовый кадр.
     unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
     let mut tray = Tray::new(hwnd)?;
     let epoch = Instant::now();
-    let mut ticking = false;
+    let mut frame_clock = FrameClock::new()?;
+    frame_clock.set_needed(initial.needs_timer)?;
     let mut visible = true;
     let mut panel: Option<Panel> = None;
 
     loop {
-        let mut message = MSG::default();
-        // SAFETY: Буфер MSG доступен для записи, фильтры допускают все сообщения потока.
-        match unsafe { GetMessageW(&mut message, null_mut(), 0, 0) } {
-            -1 => return Err(last_error("GetMessageW")),
-            0 => {
+        let action = if let Some(message) = frame_clock.next()? {
+            if message.message == WM_QUIT {
                 persist_size(shown.size, &mut saved_size);
                 return Ok(Exit::Close);
             }
-            _ => {}
-        }
 
-        let panel_event = panel.as_ref().and_then(|panel| panel.event(&message));
-        let action = if let Some(event) = panel_event {
-            match event {
-                Event::Resize(size) => Action::Resize(size),
-                Event::CommitSize(size) => {
-                    persist_size(size, &mut saved_size);
-                    Action::Resize(size)
-                }
-                Event::ToggleVisibility => {
-                    panel = None;
-                    persist_size(shown.size, &mut saved_size);
-                    if visible && !tray.is_ready() {
-                        tray.register();
-                        if !tray.is_ready() {
-                            show_error(&io::Error::other("Значок CargoPets в трее недоступен"));
-                            continue;
+            let panel_event = panel.as_ref().and_then(|panel| panel.event(&message));
+            if let Some(event) = panel_event {
+                match event {
+                    Event::Resize(size) => Action::Resize(size),
+                    Event::CommitSize(size) => {
+                        persist_size(size, &mut saved_size);
+                        Action::Resize(size)
+                    }
+                    Event::ToggleVisibility => {
+                        panel = None;
+                        persist_size(shown.size, &mut saved_size);
+                        if visible && !tray.is_ready() {
+                            tray.register();
+                            if !tray.is_ready() {
+                                show_error(&io::Error::other("Значок CargoPets в трее недоступен"));
+                                continue;
+                            }
                         }
+                        Action::SetVisible(!visible)
                     }
-                    Action::SetVisible(!visible)
-                }
-                Event::Dismiss | Event::ToggleAutostart => {
-                    panel = None;
-                    persist_size(shown.size, &mut saved_size);
-                    if matches!(event, Event::ToggleAutostart)
-                        && let Err(error) = autostart::is_enabled()
-                            .and_then(|enabled| autostart::set_enabled(!enabled))
-                    {
-                        show_error(&error);
-                    }
-                    continue;
-                }
-                Event::Reveal => {
-                    panel = None;
-                    Action::SetVisible(true)
-                }
-                Event::OpenSettings(cursor) => {
-                    let content = settings(shown.size, visible);
-                    if let Some(existing) = &panel {
-                        if let Err(error) = existing.replace(content) {
-                            panel = None;
+                    Event::Dismiss | Event::ToggleAutostart => {
+                        panel = None;
+                        persist_size(shown.size, &mut saved_size);
+                        if matches!(event, Event::ToggleAutostart)
+                            && let Err(error) = autostart::is_enabled()
+                                .and_then(|enabled| autostart::set_enabled(!enabled))
+                        {
                             show_error(&error);
                         }
-                    } else {
-                        open_panel(&mut panel, hwnd, cursor, content);
-                    }
-                    Action::Cancel
-                }
-                Event::Restart | Event::Close => {
-                    persist_size(shown.size, &mut saved_size);
-                    return Ok(if matches!(event, Event::Restart) {
-                        Exit::Restart
-                    } else {
-                        Exit::Close
-                    });
-                }
-            }
-        } else if let Some(event) = tray.event(&message) {
-            match event {
-                tray::Event::Reveal => {
-                    if panel.take().is_some() {
-                        persist_size(shown.size, &mut saved_size);
-                    }
-                    Action::SetVisible(true)
-                }
-                tray::Event::CommandMenu(cursor) => {
-                    if panel.is_some() {
-                        persist_size(shown.size, &mut saved_size);
-                    }
-                    open_panel(&mut panel, hwnd, cursor, Content::Tray { visible });
-                    Action::Cancel
-                }
-            }
-        } else if message.hwnd != hwnd {
-            if !panel
-                .as_ref()
-                .is_some_and(|panel| panel.handle_navigation(&message))
-            {
-                dispatch(&message);
-            }
-            continue;
-        } else {
-            match message.message {
-                CANCEL_PRESS => Action::Cancel,
-                tray::RECREATE => {
-                    tray.register();
-                    if !visible && !tray.is_ready() {
-                        Action::SetVisible(true)
-                    } else {
                         continue;
                     }
+                    Event::Reveal => {
+                        panel = None;
+                        Action::SetVisible(true)
+                    }
+                    Event::OpenSettings(cursor) => {
+                        let content = settings(shown.size, visible);
+                        if let Some(existing) = &panel {
+                            if let Err(error) = existing.replace(content) {
+                                panel = None;
+                                show_error(&error);
+                            }
+                        } else {
+                            open_panel(&mut panel, hwnd, cursor, content);
+                        }
+                        Action::Cancel
+                    }
+                    Event::Restart | Event::Close => {
+                        persist_size(shown.size, &mut saved_size);
+                        return Ok(if matches!(event, Event::Restart) {
+                            Exit::Restart
+                        } else {
+                            Exit::Close
+                        });
+                    }
                 }
-                WM_TIMER if message.wParam == TICK => Action::Tick,
-                WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP => match pointer::action(&message)
-                {
-                    Some(pointer::Input::Pet(action)) => {
-                        if matches!(action, Action::Press(_)) && panel.take().is_some() {
+            } else if let Some(event) = tray.event(&message) {
+                match event {
+                    tray::Event::Reveal => {
+                        if panel.take().is_some() {
                             persist_size(shown.size, &mut saved_size);
                         }
-                        action
+                        Action::SetVisible(true)
                     }
-                    Some(pointer::Input::Menu(cursor)) => {
+                    tray::Event::CommandMenu(cursor) => {
                         if panel.is_some() {
                             persist_size(shown.size, &mut saved_size);
                         }
-                        open_panel(&mut panel, hwnd, cursor, settings(shown.size, visible));
+                        open_panel(&mut panel, hwnd, cursor, Content::Tray { visible });
                         Action::Cancel
                     }
-                    None => continue,
-                },
-                _ => {
+                }
+            } else if message.hwnd != hwnd {
+                if !panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.handle_navigation(&message))
+                {
                     dispatch(&message);
-                    continue;
+                }
+                continue;
+            } else {
+                match message.message {
+                    CANCEL_PRESS => Action::Cancel,
+                    desktop::CHANGED => {
+                        desktop::acknowledge();
+                        if !visible {
+                            continue;
+                        }
+                        let Ok(desktop) = desktop::snapshot() else {
+                            continue;
+                        };
+                        Action::SetDesktop(desktop)
+                    }
+                    tray::RECREATE => {
+                        tray.register();
+                        desktop::invalidate();
+                        if !visible && !tray.is_ready() {
+                            Action::SetVisible(true)
+                        } else {
+                            continue;
+                        }
+                    }
+                    WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP => {
+                        match pointer::action(&message) {
+                            Some(pointer::Input::Pet(action)) => {
+                                if matches!(action, Action::Press(_)) && panel.take().is_some() {
+                                    persist_size(shown.size, &mut saved_size);
+                                }
+                                action
+                            }
+                            Some(pointer::Input::Menu(cursor)) => {
+                                if panel.is_some() {
+                                    persist_size(shown.size, &mut saved_size);
+                                }
+                                open_panel(&mut panel, hwnd, cursor, settings(shown.size, visible));
+                                Action::Cancel
+                            }
+                            None => continue,
+                        }
+                    }
+                    _ => {
+                        dispatch(&message);
+                        continue;
+                    }
                 }
             }
+        } else {
+            Action::Tick
         };
 
         let now = epoch.elapsed();
+        if !visible
+            && matches!(action, Action::SetVisible(true))
+            && let Ok(desktop) = desktop::snapshot()
+        {
+            pet.update(Action::SetDesktop(desktop), now);
+        }
         pet.update(action, now);
         let view = pet.view(now);
         if view.visible && visible {
@@ -238,10 +258,7 @@ pub(super) fn run() -> io::Result<Exit> {
         }
         visible = view.visible;
         shown = view.frame;
-        if view.needs_timer != ticking {
-            set_ticking(hwnd, view.needs_timer)?;
-            ticking = view.needs_timer;
-        }
+        frame_clock.set_needed(view.needs_timer)?;
     }
 }
 
@@ -297,20 +314,6 @@ fn update_frame(hwnd: HWND, surface: &mut Surface, shown: Frame, next: Frame) ->
         } == 0
         {
             return Err(last_error("SetWindowPos"));
-        }
-    }
-    Ok(())
-}
-
-fn set_ticking(hwnd: HWND, enabled: bool) -> io::Result<()> {
-    // SAFETY: Таймер с идентификатором TICK принадлежит окну и не использует обратный вызов.
-    unsafe {
-        if enabled {
-            if SetTimer(hwnd, TICK, 16, None) == 0 {
-                return Err(last_error("SetTimer"));
-            }
-        } else if KillTimer(hwnd, TICK) == 0 {
-            return Err(last_error("KillTimer"));
         }
     }
     Ok(())
@@ -404,6 +407,16 @@ unsafe extern "system" fn window_proc(
         }
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
         WM_POINTERACTIVATE => PA_NOACTIVATE as LRESULT,
+        desktop::CHANGED => {
+            // Модальный цикл может доставить сообщение напрямую оконной процедуре.
+            desktop::acknowledge();
+            0
+        }
+        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
+            desktop::invalidate();
+            // SAFETY: Аргументы передала Windows, включая срок жизни указателей в lparam.
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
         WM_CANCELMODE | WM_POINTERCAPTURECHANGED => {
             // SAFETY: Сообщение передаёт только числовой код и не заимствует данные.
             unsafe { PostMessageW(hwnd, CANCEL_PRESS, 0, 0) };
@@ -422,6 +435,7 @@ pub(super) fn show_error(error: &io::Error) {
         .collect();
     // SAFETY: Обе строки действительны до завершения вызова и завершены нулём.
     unsafe { MessageBoxW(null_mut(), message.as_ptr(), TITLE, MB_ICONERROR) };
+    desktop::invalidate();
 }
 
 fn last_error(operation: &str) -> io::Error {
