@@ -17,10 +17,11 @@ use windows_sys::{
 };
 
 use crate::pet::Size;
+use crate::windows::brand::IconVariant;
 
 use super::{
-    AUTOSTART, CLOSE_BUTTON, Layout, OPEN_BUTTON, RESTART_BUTTON, SETTINGS_BUTTON, SLIDER, VALUE,
-    VISIBILITY, set_value,
+    AUTOSTART, CLOSE_BUTTON, ICON_BUTTON, Layout, OPEN_BUTTON, RESTART_BUTTON, SETTINGS_BUTTON,
+    SLIDER, VALUE, VISIBILITY, icon_button_text, set_value,
 };
 
 /// Содержимое всплывающей панели CargoPets.
@@ -45,7 +46,7 @@ impl Content {
     /// Возвращает ширину и высоту панели до масштабирования по DPI.
     pub(super) fn dimensions(&self) -> [i32; 2] {
         match self {
-            Self::Settings { .. } => [268, 152],
+            Self::Settings { .. } => [268, 196],
             Self::Tray { .. } => [218, 238],
         }
     }
@@ -59,13 +60,13 @@ impl Content {
     }
 
     /// Создаёт элементы и возвращает контрол начального фокуса.
-    pub(super) fn install(self, layout: &Layout) -> io::Result<HWND> {
+    pub(super) fn install(self, layout: &Layout, variant: IconVariant) -> io::Result<HWND> {
         match self {
             Self::Settings {
                 size,
                 autostart,
                 visible,
-            } => settings(layout, size, autostart, visible),
+            } => settings(layout, size, autostart, visible, variant),
             Self::Tray { visible } => tray_actions(layout, visible),
         }
     }
@@ -76,6 +77,7 @@ fn settings(
     size: Size,
     autostart: Option<bool>,
     visible: bool,
+    variant: IconVariant,
 ) -> io::Result<HWND> {
     layout.label(w!("Размер питомца"), 0, 0, [50, 20, 154, 23])?;
     layout.label(w!(""), VALUE, SS_RIGHT, [204, 20, 48, 23])?;
@@ -86,12 +88,13 @@ fn settings(
         WS_TABSTOP | TBS_NOTICKS,
         [12, 49, 244, 38],
     )?;
+    layout.button(icon_button_text(variant), ICON_BUTTON, 0, [16, 94, 236, 34])?;
     let (label, style) = match autostart {
         Some(true) => (w!("Автозапуск · вкл."), 0),
         Some(false) => (w!("Автозапуск · выкл."), 0),
         None => (w!("Автозапуск недоступен"), WS_DISABLED),
     };
-    layout.button(label, AUTOSTART, style, [16, 100, 147, 34])?;
+    layout.button(label, AUTOSTART, style, [16, 144, 147, 34])?;
     layout.button(
         if visible {
             w!("Скрыть")
@@ -100,7 +103,7 @@ fn settings(
         },
         VISIBILITY,
         0,
-        [171, 100, 81, 34],
+        [171, 144, 81, 34],
     )?;
     let range = (Size::MAX_PERCENT << 16) | Size::MIN_PERCENT;
     // SAFETY: slider — нативный trackbar, сообщения получают только числовые аргументы.

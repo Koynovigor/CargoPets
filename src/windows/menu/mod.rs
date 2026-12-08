@@ -43,7 +43,10 @@ use windows_sys::{
 
 use crate::pet::{Point, Size};
 
-use super::{brand::Icon, last_error};
+use super::{
+    brand::{Icon, IconVariant},
+    last_error,
+};
 
 pub(super) use contents::Content;
 
@@ -56,6 +59,7 @@ const OPEN_BUTTON: i32 = 14;
 const SETTINGS_BUTTON: i32 = 15;
 const RESTART_BUTTON: i32 = 16;
 const CLOSE_BUTTON: i32 = 17;
+const ICON_BUTTON: i32 = 18;
 const DISMISS: usize = 1;
 const TOGGLE: usize = 2;
 const TOGGLE_VISIBILITY: usize = 3;
@@ -63,6 +67,7 @@ const REVEAL: usize = 4;
 const OPEN_SETTINGS: usize = 5;
 const RESTART: usize = 6;
 const CLOSE: usize = 7;
+const TOGGLE_ICON: usize = 8;
 const COMMIT_SIZE: usize = 0x100;
 const MESSAGE: u32 = WM_APP + 1;
 const TBM_GETPOS: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_USER;
@@ -77,12 +82,14 @@ pub(super) enum Event {
     Dismiss,
     /// Переключение автозапуска текущего пользователя.
     ToggleAutostart,
+    /// Переключает цвет значка приложения.
+    ToggleIcon,
     /// Показывает или скрывает питомца в рабочей области.
     ToggleVisibility,
     /// Показывает питомца из мини-меню трея.
     Reveal,
-    /// Открывает настройки у значка после закрытия мини-меню.
-    OpenSettings(Point),
+    /// Показывает настройки в открытом мини-меню.
+    OpenSettings,
     /// Завершает текущий экземпляр и запрашивает следующий запуск.
     Restart,
     /// Завершает приложение.
@@ -104,7 +111,12 @@ impl Panel {
     /// # Errors
     ///
     /// Возвращает ошибку, если Win32 не создаёт окно, элементы или шрифты.
-    pub(super) fn open(owner: HWND, cursor: Point, content: Content) -> io::Result<Self> {
+    pub(super) fn open(
+        owner: HWND,
+        cursor: Point,
+        content: Content,
+        variant: IconVariant,
+    ) -> io::Result<Self> {
         prepare_controls(&content)?;
         // SAFETY: Инициализация и создание окна выполняются на одном GUI-потоке.
         unsafe {
@@ -147,7 +159,7 @@ impl Panel {
                 hwnd,
                 label_font: design::font(16, dpi, 600),
                 button_font: design::font(14, dpi, 500),
-                icon: Icon::load(design::scale(design::ICON_SIZE, dpi)).ok(),
+                icon: Icon::load(variant, design::scale(design::ICON_SIZE, dpi)).ok(),
                 anchor: cursor,
             };
             if panel.label_font.is_null() || panel.button_font.is_null() {
@@ -161,7 +173,7 @@ impl Panel {
                     icon.handle() as LPARAM,
                 );
             }
-            let focus = content.install(&panel.layout(instance, dpi))?;
+            let focus = content.install(&panel.layout(instance, dpi), variant)?;
             design::show(hwnd);
             SetForegroundWindow(hwnd);
             SetFocus(focus);
@@ -174,7 +186,7 @@ impl Panel {
     /// # Errors
     ///
     /// Возвращает ошибку, если Win32 не позволяет заменить элементы панели.
-    pub(super) fn replace(&self, content: Content) -> io::Result<()> {
+    pub(super) fn replace(&self, content: Content, variant: IconVariant) -> io::Result<()> {
         prepare_controls(&content)?;
         // SAFETY: Окно и его дочерние элементы принадлежат текущему потоку.
         unsafe {
@@ -206,10 +218,39 @@ impl Panel {
             {
                 return Err(last_error("Обновление панели CargoPets"));
             }
-            let focus = content.install(&self.layout(GetModuleHandleW(null()), dpi))?;
+            let focus = content.install(&self.layout(GetModuleHandleW(null()), dpi), variant)?;
             SetFocus(focus);
             RedrawWindow(hwnd, null(), null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN);
         }
+        Ok(())
+    }
+
+    /// Обновляет кнопку цвета и значок открытой панели настроек, сохраняя фокус.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку, если Win32 не позволяет загрузить значок или обновить кнопку.
+    pub(super) fn set_icon(&mut self, variant: IconVariant) -> io::Result<()> {
+        let hwnd = self.hwnd;
+        // SAFETY: HWND открытой панели принадлежит текущему потоку.
+        let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+        let icon = Icon::load(variant, design::scale(design::ICON_SIZE, dpi))?;
+        // SAFETY: Кнопка принадлежит панели, строка статическая, новый значок живёт до закрытия панели или замены.
+        unsafe {
+            let button = GetDlgItem(hwnd, ICON_BUTTON);
+            if SetWindowTextW(button, icon_button_text(variant)) == 0 {
+                return Err(last_error("SetWindowTextW (значок CargoPets)"));
+            }
+            SendMessageW(
+                hwnd,
+                WM_SETICON,
+                ICON_SMALL as WPARAM,
+                icon.handle() as LPARAM,
+            );
+            InvalidateRect(hwnd, null(), 0);
+            InvalidateRect(button, null(), 0);
+        }
+        self.icon = Some(icon);
         Ok(())
     }
 
@@ -229,9 +270,10 @@ impl Panel {
             return match message.wParam {
                 DISMISS => Some(Event::Dismiss),
                 TOGGLE => Some(Event::ToggleAutostart),
+                TOGGLE_ICON => Some(Event::ToggleIcon),
                 TOGGLE_VISIBILITY => Some(Event::ToggleVisibility),
                 REVEAL => Some(Event::Reveal),
-                OPEN_SETTINGS => Some(Event::OpenSettings(self.anchor)),
+                OPEN_SETTINGS => Some(Event::OpenSettings),
                 RESTART => Some(Event::Restart),
                 CLOSE => Some(Event::Close),
                 value => {
@@ -387,6 +429,13 @@ fn set_value(window: HWND, percent: u32) {
     unsafe { SetWindowTextW(GetDlgItem(window, VALUE), text.as_ptr()) };
 }
 
+fn icon_button_text(variant: IconVariant) -> PCWSTR {
+    match variant {
+        IconVariant::Amber => w!("Значок · янтарный"),
+        IconVariant::Purple => w!("Значок · фиолетовый"),
+    }
+}
+
 fn post(window: HWND, event: usize) {
     // SAFETY: Сообщение передаёт два числа, включая дескриптор уже созданной панели.
     unsafe {
@@ -438,6 +487,7 @@ unsafe extern "system" fn panel_proc(
         WM_COMMAND if (wparam >> 16) & 0xFFFF == BN_CLICKED as WPARAM => {
             match (wparam & 0xFFFF) as i32 {
                 AUTOSTART => post(hwnd, TOGGLE),
+                ICON_BUTTON => post(hwnd, TOGGLE_ICON),
                 VISIBILITY => post(hwnd, TOGGLE_VISIBILITY),
                 OPEN_BUTTON => post(hwnd, REVEAL),
                 SETTINGS_BUTTON => post(hwnd, OPEN_SETTINGS),
@@ -482,5 +532,93 @@ unsafe extern "system" fn panel_proc(
         }
         // SAFETY: Аргументы переданы Windows для этой оконной процедуры.
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::{
+        Input::KeyboardAndMouse::{GetFocus, VK_SPACE, VK_TAB},
+        WindowsAndMessaging::{
+            BM_CLICK, GetWindowTextW, PM_REMOVE, PeekMessageW, WM_GETICON, WM_KEYUP,
+        },
+    };
+
+    #[test]
+    fn icon_button_accepts_click_and_keyboard_without_losing_focus_on_update() {
+        // SAFETY: Тестовый владелец создаётся на текущем потоке и освобождается после панели.
+        let owner = super::super::Window(unsafe {
+            CreateWindowExW(
+                0,
+                w!("STATIC"),
+                w!(""),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            )
+        });
+        assert!(!owner.0.is_null());
+        let mut panel = Panel::open(
+            owner.0,
+            Point::new(0, 0),
+            Content::Settings {
+                size: Size::NORMAL,
+                autostart: Some(false),
+                visible: true,
+            },
+            IconVariant::Amber,
+        )
+        .unwrap();
+
+        // SAFETY: Все окна и сообщения принадлежат текущему потоку.
+        unsafe {
+            let slider = GetDlgItem(panel.hwnd, SLIDER);
+            let button = GetDlgItem(panel.hwnd, ICON_BUTTON);
+            assert!(!button.is_null());
+            assert_eq!(GetFocus(), slider);
+            assert!(panel.handle_navigation(&MSG {
+                hwnd: slider,
+                message: WM_KEYDOWN,
+                wParam: VK_TAB as WPARAM,
+                ..MSG::default()
+            }));
+            assert_eq!(GetFocus(), button);
+
+            SendMessageW(button, WM_KEYDOWN, VK_SPACE as WPARAM, 0);
+            SendMessageW(button, WM_KEYUP, VK_SPACE as WPARAM, 0);
+            let mut queued = MSG::default();
+            assert_ne!(
+                PeekMessageW(&mut queued, owner.0, MESSAGE, MESSAGE, PM_REMOVE),
+                0
+            );
+            assert!(matches!(panel.event(&queued), Some(Event::ToggleIcon)));
+
+            let previous = SendMessageW(panel.hwnd, WM_GETICON, ICON_SMALL as WPARAM, 0);
+            panel.set_icon(IconVariant::Purple).unwrap();
+            assert_eq!(GetFocus(), button);
+            let current = SendMessageW(panel.hwnd, WM_GETICON, ICON_SMALL as WPARAM, 0);
+            assert_ne!(current, 0);
+            assert_ne!(current, previous);
+            let mut label = [0; 32];
+            let length = GetWindowTextW(button, label.as_mut_ptr(), label.len() as i32);
+            assert_eq!(
+                String::from_utf16_lossy(&label[..length as usize]),
+                "Значок · фиолетовый"
+            );
+
+            SendMessageW(button, BM_CLICK, 0, 0);
+            assert_ne!(
+                PeekMessageW(&mut queued, owner.0, MESSAGE, MESSAGE, PM_REMOVE),
+                0
+            );
+            assert!(matches!(panel.event(&queued), Some(Event::ToggleIcon)));
+        }
     }
 }

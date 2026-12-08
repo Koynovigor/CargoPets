@@ -55,11 +55,22 @@ These instructions apply throughout CargoPets.
 - Use safe Rust by default.
   Keep required `unsafe` blocks small and explain the upheld invariants in `// SAFETY:` comments.
   Document caller obligations for public unsafe APIs.
-- Cover new and changed behavior with focused tests at the nearest meaningful boundary.
-  Reproduce a bug with a failing regression test when practical.
+
+### Behavioral tests
+
+- Follow the [testing policy](docs/testing.md).
+  Cover new or changed logic with focused tests of observable contracts at the narrowest meaningful boundary.
+  Keep tests valid across refactors that preserve those contracts.
+- Write scenarios with a starting condition, an action, and an independently derived expected outcome.
   Place unit tests in `#[cfg(test)]` modules and integration tests in `tests/`.
-- Assert observable outcomes using independently derived expectations.
-  Control input, time, and external services so tests run independently of order and live infrastructure.
+- For bug fixes, verify that a regression test fails for the expected reason before the fix and passes afterward.
+  Record the reproduction, verified subset, and remaining gap when the required boundary is unavailable.
+- Source-text assertions, private state inspection, internal call order, and screenshot comparison are prohibited as evidence of behavior unless the observed detail is itself an explicit contract.
+  Derive expectations from requirements, independent fixtures, or simple examples.
+- Control input, time, and external services.
+  Keep tests independent of execution order, arbitrary sleeps, shared mutable state, and live infrastructure.
+- Review the actual cases executed and any skips before claiming coverage.
+  Preserve meaningful failing tests and their assertions while investigating a defect.
 
 ## Runtime resource use
 
@@ -84,6 +95,9 @@ These instructions apply throughout CargoPets.
   State its scope, enforcement or verification, and any relevant rationale or exceptions.
   Revise the existing rule and its linked instructions when a constraint changes.
 - Update the owner of every changed contract in the same change, including the README for setup and usage and rustdoc for public APIs.
+- Keep the root README a concise public entry point.
+  Lead with the application's purpose and a verified installation path, then cover current controls, support, and links to developer documentation.
+  Keep platform requirements, preview assets, and download claims aligned with the checkout and published artifacts.
 - Keep task progress, verification results, blockers, and handoff in [PLAN.md](PLAN.md).
   Keep reusable project facts in the document that owns them.
 

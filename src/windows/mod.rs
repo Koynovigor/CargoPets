@@ -40,6 +40,7 @@ use crate::pet::{Action, Frame, Pet, Point, Size};
 
 use self::{
     art::Surface,
+    brand::IconVariant,
     frame_clock::FrameClock,
     menu::{Content, Event, Panel},
     tray::Tray,
@@ -93,7 +94,8 @@ pub(super) fn run() -> io::Result<Exit> {
     surface.show(hwnd, shown)?;
     // SAFETY: Окно принадлежит текущему потоку и содержит первый готовый кадр.
     unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
-    let mut tray = Tray::new(hwnd)?;
+    let mut icon_variant = preferences::load_icon();
+    let mut tray = Tray::new(hwnd, icon_variant)?;
     let epoch = Instant::now();
     let mut frame_clock = FrameClock::new()?;
     frame_clock.set_needed(initial.needs_timer)?;
@@ -107,13 +109,27 @@ pub(super) fn run() -> io::Result<Exit> {
                 return Ok(Exit::Close);
             }
 
-            let panel_event = panel.as_ref().and_then(|panel| panel.event(&message));
-            if let Some(event) = panel_event {
+            if let Some(active) = &mut panel
+                && let Some(event) = active.event(&message)
+            {
                 match event {
                     Event::Resize(size) => Action::Resize(size),
                     Event::CommitSize(size) => {
                         persist_size(size, &mut saved_size);
                         Action::Resize(size)
+                    }
+                    Event::ToggleIcon => {
+                        let next = icon_variant.other();
+                        if let Err(error) = tray.set_icon(next) {
+                            show_error(&error);
+                            continue;
+                        }
+                        icon_variant = next;
+                        let updated = active.set_icon(next);
+                        if let Err(error) = preferences::save_icon(next).and(updated) {
+                            show_error(&error);
+                        }
+                        continue;
                     }
                     Event::ToggleVisibility => {
                         panel = None;
@@ -142,15 +158,11 @@ pub(super) fn run() -> io::Result<Exit> {
                         panel = None;
                         Action::SetVisible(true)
                     }
-                    Event::OpenSettings(cursor) => {
+                    Event::OpenSettings => {
                         let content = settings(shown.size, visible);
-                        if let Some(existing) = &panel {
-                            if let Err(error) = existing.replace(content) {
-                                panel = None;
-                                show_error(&error);
-                            }
-                        } else {
-                            open_panel(&mut panel, hwnd, cursor, content);
+                        if let Err(error) = active.replace(content, icon_variant) {
+                            panel = None;
+                            show_error(&error);
                         }
                         Action::Cancel
                     }
@@ -175,7 +187,13 @@ pub(super) fn run() -> io::Result<Exit> {
                         if panel.is_some() {
                             persist_size(shown.size, &mut saved_size);
                         }
-                        open_panel(&mut panel, hwnd, cursor, Content::Tray { visible });
+                        open_panel(
+                            &mut panel,
+                            hwnd,
+                            cursor,
+                            Content::Tray { visible },
+                            icon_variant,
+                        );
                         Action::Cancel
                     }
                 }
@@ -221,7 +239,13 @@ pub(super) fn run() -> io::Result<Exit> {
                                 if panel.is_some() {
                                     persist_size(shown.size, &mut saved_size);
                                 }
-                                open_panel(&mut panel, hwnd, cursor, settings(shown.size, visible));
+                                open_panel(
+                                    &mut panel,
+                                    hwnd,
+                                    cursor,
+                                    settings(shown.size, visible),
+                                    icon_variant,
+                                );
                                 Action::Cancel
                             }
                             None => continue,
@@ -278,9 +302,15 @@ fn settings(size: Size, visible: bool) -> Content {
     }
 }
 
-fn open_panel(panel: &mut Option<Panel>, hwnd: HWND, cursor: Point, content: Content) {
+fn open_panel(
+    panel: &mut Option<Panel>,
+    hwnd: HWND,
+    cursor: Point,
+    content: Content,
+    variant: IconVariant,
+) {
     *panel = None;
-    match Panel::open(hwnd, cursor, content) {
+    match Panel::open(hwnd, cursor, content, variant) {
         Ok(opened) => *panel = Some(opened),
         Err(error) => show_error(&error),
     }

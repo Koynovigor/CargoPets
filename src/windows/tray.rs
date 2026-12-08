@@ -24,7 +24,10 @@ use windows_sys::{
 
 use crate::pet::Point;
 
-use super::{brand::Icon, last_error};
+use super::{
+    brand::{Icon, IconVariant},
+    last_error,
+};
 
 const ID: u32 = 1;
 const KEY_SELECT: u32 = NIN_SELECT | NINF_KEY;
@@ -77,7 +80,7 @@ impl Tray {
     /// # Errors
     ///
     /// Возвращает ошибку при невозможности зарегистрировать callback или создать значок.
-    pub(super) fn new(window: HWND) -> io::Result<Self> {
+    pub(super) fn new(window: HWND, variant: IconVariant) -> io::Result<Self> {
         // SAFETY: Имя сообщения завершено нулём и действует весь сеанс.
         let message = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         if message == 0 {
@@ -89,15 +92,37 @@ impl Tray {
             ChangeWindowMessageFilterEx(window, CALLBACK, MSGFLT_ALLOW, std::ptr::null_mut());
             ChangeWindowMessageFilterEx(window, message, MSGFLT_ALLOW, std::ptr::null_mut());
         }
-        // SAFETY: Системная метрика считывается без указателей.
-        let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
         let mut tray = Self {
             window,
-            icon: Icon::load(size)?,
+            icon: load_icon(variant)?,
             registered: false,
         };
         tray.register();
         Ok(tray)
+    }
+
+    /// Меняет зарегистрированный значок на месте и сохраняет его для восстановления трея.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку загрузки или обновления Explorer и сохраняет прежний значок.
+    pub(super) fn set_icon(&mut self, variant: IconVariant) -> io::Result<()> {
+        let icon = load_icon(variant)?;
+        if self.registered {
+            let data = NOTIFYICONDATAW {
+                uFlags: NIF_ICON,
+                hIcon: icon.handle(),
+                ..self.data()
+            };
+            // SAFETY: Значок и структура остаются действительными до возврата Shell_NotifyIconW.
+            if unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) } == 0 {
+                return Err(io::Error::other(
+                    "Не удалось обновить значок CargoPets в трее",
+                ));
+            }
+        }
+        self.icon = icon;
+        Ok(())
     }
 
     /// Возвращает доступность значка для восстановления скрытого окна.
@@ -167,6 +192,12 @@ impl Tray {
         }
         data
     }
+}
+
+fn load_icon(variant: IconVariant) -> io::Result<Icon> {
+    // SAFETY: Системная метрика считывается без указателей.
+    let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
+    Icon::load(variant, size)
 }
 
 impl Drop for Tray {

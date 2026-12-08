@@ -1,59 +1,76 @@
-use std::io;
+use std::{io, ptr::null};
 
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateIconFromResourceEx, DestroyIcon, HICON, LR_DEFAULTCOLOR,
+use windows_sys::{
+    Win32::{
+        System::LibraryLoader::GetModuleHandleW,
+        UI::WindowsAndMessaging::{DestroyIcon, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW},
+    },
+    core::PCWSTR,
 };
 
 use super::last_error;
 
-#[repr(align(4))]
-struct AlignedPng<const N: usize>([u8; N]);
-
-macro_rules! aligned_image {
-    ($name:ident, $path:literal) => {
-        static $name: AlignedPng<{ include_bytes!($path).len() }> =
-            AlignedPng(*include_bytes!($path));
-    };
+/// Вариант значка CargoPets для панели и области уведомлений.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum IconVariant {
+    /// Янтарный значок, используемый по умолчанию.
+    #[default]
+    Amber,
+    /// Фиолетовый значок.
+    Purple,
 }
 
-aligned_image!(SMALL, "../../assets/brand/companion-mark-16.png");
-aligned_image!(PANEL, "../../assets/brand/companion-mark-24.png");
-aligned_image!(LARGE, "../../assets/brand/companion-mark.png");
+impl IconVariant {
+    /// Возвращает второй вариант для переключателя значка.
+    pub(super) fn other(self) -> Self {
+        match self {
+            Self::Amber => Self::Purple,
+            Self::Purple => Self::Amber,
+        }
+    }
+
+    fn resource(self) -> PCWSTR {
+        // Числовые идентификаторы групп ICO в build.rs передаются через MAKEINTRESOURCE.
+        match self {
+            Self::Amber => 1 as PCWSTR,
+            Self::Purple => 2 as PCWSTR,
+        }
+    }
+}
 
 /// Владеет нативным значком, доступным меню и области уведомлений.
 pub(super) struct Icon(HICON);
 
 impl Icon {
-    /// Загружает общий знак CargoPets в заданном размере.
+    /// Загружает выбранный встроенный значок указанного размера в физических пикселях.
     ///
     /// # Errors
     ///
-    /// Возвращает ошибку, если Windows не может создать значок из встроенного PNG.
-    pub(super) fn load(size: i32) -> io::Result<Self> {
-        let image: &[u8] = match size {
-            ..=16 => &SMALL.0,
-            17..=24 => &PANEL.0,
-            _ => &LARGE.0,
-        };
-        // SAFETY: Статические PNG-данные выровнены по DWORD и имеют объявленный размер.
+    /// Возвращает ошибку, если Windows не может загрузить ресурс приложения.
+    pub(super) fn load(variant: IconVariant, size: i32) -> io::Result<Self> {
+        // SAFETY: Нулевой аргумент выбирает главный модуль процесса.
+        let module = unsafe { GetModuleHandleW(null()) };
+        if module.is_null() {
+            return Err(last_error("GetModuleHandleW"));
+        }
+        // SAFETY: Идентификатор задаёт встроенную группу ICO, модуль живёт весь процесс.
         let icon = unsafe {
-            CreateIconFromResourceEx(
-                image.as_ptr(),
-                image.len() as u32,
-                1,
-                0x0003_0000,
+            LoadImageW(
+                module,
+                variant.resource(),
+                IMAGE_ICON,
                 size,
                 size,
                 LR_DEFAULTCOLOR,
             )
         };
         if icon.is_null() {
-            return Err(last_error("CreateIconFromResourceEx"));
+            return Err(last_error("LoadImageW (значок CargoPets)"));
         }
         Ok(Self(icon))
     }
 
-    /// Возвращает заимствованный дескриптор для синхронного вызова Win32.
+    /// Возвращает дескриптор, действительный до освобождения владельца.
     pub(super) fn handle(&self) -> HICON {
         self.0
     }
@@ -63,5 +80,19 @@ impl Drop for Icon {
     fn drop(&mut self) {
         // SAFETY: Дескриптор создан без LR_SHARED и принадлежит только этому объекту.
         unsafe { DestroyIcon(self.0) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_icon_colors_are_available_in_the_executable() {
+        for variant in [IconVariant::Amber, IconVariant::Purple] {
+            for size in [16, 24, 48] {
+                assert!(Icon::load(variant, size).is_ok(), "{variant:?}, {size} px");
+            }
+        }
     }
 }

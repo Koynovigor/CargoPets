@@ -16,7 +16,7 @@ Apply this workflow to Markdown, rustdoc, production comments, and documented co
 
 | Owner | Content |
 | --- | --- |
-| [README.md](../../README.md) | Project status, setup, build, run, and check commands |
+| [README.md](../../README.md) | Public overview, preview, supported platforms, installation, controls, support, and build and verification entry points |
 | [AGENTS.md](../../AGENTS.md) | Repository-wide constraints, documentation conventions, and required workflows |
 | [PLAN.md](../../PLAN.md) | Current task scope, decisions, verification, blockers, and handoff |
 | [Cargo.toml](../../Cargo.toml) and [Cargo.lock](../../Cargo.lock) | Package configuration and resolved dependencies |
