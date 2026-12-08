@@ -5,7 +5,8 @@ These instructions apply throughout CargoPets.
 ## Start here
 
 - Read [README.md](README.md), [PLAN.md](PLAN.md), and any applicable nested `AGENTS.md` before editing.
-- Inspect Git status and read the code, tests, and documents that define the affected behavior.
+- Inspect Git status and read the relevant contracts and tests.
+  For caller-only changes, use the contract of an unaffected dependency as described in [Module boundaries](#module-boundaries).
 - Follow the [milestone workflow](docs/agent-workflows/codex-milestone-workflow.md) to plan work and hand it off.
 - Follow the [documentation rules](docs/agent-workflows/codex-documentation-rules.md) and select checks from the [validation workflow](docs/agent-workflows/codex-validation-workflow.md).
 - Preserve unrelated work and existing behavior unless the task changes the contract.
@@ -21,6 +22,26 @@ These instructions apply throughout CargoPets.
 - Add a dependency or enable a Cargo feature for a concrete need.
   Check its maintenance, license, known vulnerabilities, and toolchain compatibility.
 - Keep credentials, private configuration, and personal data out of source, examples, fixtures, logs, and reports.
+
+## Module boundaries
+
+- Keep a single Cargo package with explicit Rust module boundaries.
+  Follow the dependency direction and ownership map in [src/README.md](src/README.md) when adding modules or expanding an interface.
+- Give each architectural module directory a local `AGENTS.md` and `README.md`.
+  List the module in its parent README, follow all applicable ancestor rules, and use the local instructions for module-specific rules.
+- Use the module README as the starting point for caller work.
+  It lists the outward API, inputs, outputs, side effects, and extension points.
+  Read the dependency implementation when changing its behavior, investigating a defect, or resolving an unclear contract.
+- Document exported symbols, including crate-internal module exports, with Rustdoc, the Rust equivalent of KDoc.
+  Keep the nearest README and Rustdoc current in the same change, review visibility against the declared contract, and run the [documented Rustdoc check](README.md#проверки).
+- Keep data flow one-way.
+  Platform input becomes model actions, state changes in the model, and platform effects consume the resulting view.
+  Keep operating-system and rendering dependencies out of the model.
+- Apply SOLID through focused module and type responsibilities, composition, and narrow interfaces.
+  Avoid types that coordinate unrelated concerns and introduce traits only for a real boundary with interchangeable behavior.
+  Review module dependencies and the size of the outward API when extending a component.
+- Use the [desktop design system](src/windows/menu/README.md#дизайн-система) when adding settings controls.
+  Keep the design tokens and their documented roles in sync and verify mouse and keyboard behavior on Windows.
 
 ## Implementation and tests
 
@@ -39,6 +60,20 @@ These instructions apply throughout CargoPets.
   Place unit tests in `#[cfg(test)]` modules and integration tests in `tests/`.
 - Assert observable outcomes using independently derived expectations.
   Control input, time, and external services so tests run independently of order and live infrastructure.
+
+## Runtime resource use
+
+- Keep the desktop pet event-driven.
+  When idle, it must wait for operating system messages without polling, animation timers, or recurring redraws.
+- Schedule work only while handling input or playing a reaction.
+  Reuse rendering resources and update the window only when its position or visible frame changes.
+- Keep runtime dependencies and assets limited to what the application needs.
+  For changes to input, rendering, or scheduling, check idle CPU time and working-set memory in a representative Windows run and record the conditions in [PLAN.md](PLAN.md).
+
+## Windows installation
+
+- Keep installation per user, with the application in a stable location and a shortcut in the system-provided desktop directory.
+  Embed the shared icon in the executable and verify installation, updates, and shortcut launch in disposable directories.
 
 ## Documentation ownership
 
