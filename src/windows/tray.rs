@@ -9,8 +9,8 @@ use windows_sys::{
         UI::{
             Shell::{
                 NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-                NIM_SETVERSION, NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
-                NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
+                NIM_SETVERSION, NINF_KEY, NIN_SELECT, NOTIFYICONDATAW,
+                NOTIFYICONIDENTIFIER, NOTIFYICON_VERSION_4, Shell_NotifyIconGetRect, Shell_NotifyIconW,
             },
             WindowsAndMessaging::{
                 ChangeWindowMessageFilterEx, GetCursorPos, GetSystemMetrics, MSG, MSGFLT_ALLOW,

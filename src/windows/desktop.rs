@@ -13,8 +13,8 @@ use windows_sys::{
         Graphics::{
             Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
             Gdi::{
-                EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY,
-                MONITORINFO, MonitorFromPoint,
+                EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
+                MONITORINFO, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint,
             },
         },
         UI::{
@@ -409,8 +409,8 @@ mod tests {
 
     use windows_sys::{
         Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, MSG, PM_REMOVE, PeekMessageW, SW_HIDE,
-            SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongW,
+            CreateWindowExW, DestroyWindow, MSG, PM_REMOVE, PeekMessageW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+            SW_SHOWNOACTIVATE, SetWindowLongW,
             SetWindowPos, ShowWindow, WS_EX_NOACTIVATE, WS_POPUP,
         },
         w,
