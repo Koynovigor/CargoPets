@@ -90,6 +90,9 @@ These instructions apply throughout CargoPets.
 
 ## Documentation ownership
 
+- Keep the personal noncommercial use terms in English in [LICENSE](LICENSE), including the allowance for private local modifications and the restrictions on commercial use and redistribution.
+  Keep the license notice and link near the top of the README so repository visitors see the restriction before the installation instructions.
+  Keep the README summary and Cargo license file declaration aligned with the license, and verify that the license is included in Cargo's package file list when licensing or packaging changes.
 - Write this file, any nested `AGENTS.md`, the agent workflows, and [PLAN.md](PLAN.md) in English.
 - Write project documentation, rustdoc, and production comments in technical Russian.
   Preserve identifiers, flags, and established API terms.
