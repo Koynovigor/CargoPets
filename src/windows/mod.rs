@@ -5,9 +5,12 @@ mod desktop;
 mod frame_clock;
 mod menu;
 mod pointer;
+mod popup;
 mod preferences;
 mod props;
+mod speech;
 mod tray;
+mod usage;
 
 use std::{
     collections::hash_map::RandomState,
@@ -29,18 +32,20 @@ use windows_sys::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetSystemMetrics,
                 IDC_ARROW, LoadCursorW, MA_NOACTIVATE, MB_ICONERROR, MSG, MessageBoxW,
                 PA_NOACTIVATE, PostMessageW, PostQuitMessage, RegisterClassW, SM_CXDRAG, SM_CYDRAG,
-                SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE,
-                SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
+                SPI_GETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE,
+                SWP_NOZORDER, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
                 WM_APP, WM_CANCELMODE, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-                WM_MOUSEACTIVATE, WM_POINTERACTIVATE, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN,
-                WM_POINTERLEAVE, WM_POINTERUP, WM_POINTERUPDATE, WM_QUIT, WM_SETTINGCHANGE,
-                WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-                WS_POPUP,
+                WM_INPUT, WM_MOUSEACTIVATE, WM_POINTERACTIVATE, WM_POINTERCAPTURECHANGED,
+                WM_POINTERDOWN, WM_POINTERLEAVE, WM_POINTERUP, WM_POINTERUPDATE, WM_POWERBROADCAST,
+                WM_QUIT, WM_SETTINGCHANGE, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_LAYERED,
+                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
     w,
 };
+
+use crate::text::{resource, wide};
 
 use crate::pet::{Action, Frame, Pet, PetCommand, Point, Size};
 
@@ -50,9 +55,10 @@ use self::{
     frame_clock::FrameClock,
     menu::{ActivityCommand, Content, Event, Panel},
     tray::Tray,
+    usage::UsageInput,
 };
 
-const TITLE: windows_sys::core::PCWSTR = w!("CargoPets");
+const TITLE: windows_sys::core::PCWSTR = resource!(wide APP_NAME);
 const CLASS: windows_sys::core::PCWSTR = w!("CargoPets.Pet");
 const CANCEL_PRESS: u32 = WM_APP;
 
@@ -76,7 +82,7 @@ pub(super) fn run() -> io::Result<Exit> {
     // SAFETY: Контекст DPI устанавливается для текущего потока до создания окна.
     if unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }.is_null()
     {
-        return Err(last_error("SetThreadDpiAwarenessContext"));
+        return Err(last_error(resource!(OP_DPI_CONTEXT)));
     }
     pointer::enable()?;
     let mut saved_size = preferences::load_size();
@@ -84,6 +90,7 @@ pub(super) fn run() -> io::Result<Exit> {
     let mut surface = Surface::new()?;
     let window = Window::new(origin, saved_size)?;
     let hwnd = window.0;
+    let mut usage_input = UsageInput::new(hwnd)?;
     let mut prop_layers = props::Layers::new()?;
     let _watch = desktop::Watch::new(hwnd)?;
 
@@ -97,6 +104,9 @@ pub(super) fn run() -> io::Result<Exit> {
 
     let seed = RandomState::new().hash_one(0u8);
     let mut pet = Pet::with_seed(origin, threshold, saved_size, desktop::snapshot()?, seed);
+    if let Some(action) = usage_input.ensure_session(Duration::ZERO) {
+        pet.update(action, Duration::ZERO);
+    }
     let initial = pet.view(Duration::ZERO);
     let mut shown = initial.frame;
     surface.show(hwnd, shown)?;
@@ -109,12 +119,25 @@ pub(super) fn run() -> io::Result<Exit> {
     frame_clock.set_needed(initial.needs_timer)?;
     let mut visible = true;
     let mut panel: Option<Panel> = None;
+    let mut bubble = None;
+    let mut menu_open = false;
 
     loop {
-        let action = if let Some(message) = frame_clock.next()? {
+        if menu_open != panel.is_some() {
+            menu_open = panel.is_some();
+            pet.update(Action::MenuOpen(menu_open), epoch.elapsed());
+        }
+        let deadline = pet.wake_at().and_then(|at| epoch.checked_add(at));
+        let action = if let Some(message) = frame_clock.next(deadline)? {
             if message.message == WM_QUIT {
                 persist_size(shown.size, &mut saved_size);
                 return Ok(Exit::Close);
+            }
+            if panel
+                .as_mut()
+                .is_some_and(|active| active.advance_transition(&message, Instant::now()))
+            {
+                continue;
             }
 
             if let Some(active) = &mut panel
@@ -145,7 +168,7 @@ pub(super) fn run() -> io::Result<Exit> {
                         if visible && !tray.is_ready() {
                             tray.register();
                             if !tray.is_ready() {
-                                show_error(&io::Error::other("Значок CargoPets в трее недоступен"));
+                                show_error(&io::Error::other(resource!(ERROR_TRAY_UNAVAILABLE)));
                                 continue;
                             }
                         }
@@ -189,43 +212,38 @@ pub(super) fn run() -> io::Result<Exit> {
                         panel = None;
                         Action::Command(PetCommand::Feed)
                     }
-                    Event::Activity(ActivityCommand::Drink) => {
-                        panel = None;
-                        Action::Command(PetCommand::Drink)
-                    }
                     Event::Activity(ActivityCommand::WindowJump) => {
                         let command = PetCommand::WindowJump;
                         if !pet.can_navigate(command, epoch.elapsed()) {
                             if let Err(error) =
-                                active.set_activity_status("Нет доступной кромки для прыжка")
+                                active.set_activity_status(resource!(JUMP_UNAVAILABLE))
                             {
                                 show_error(&error);
                             }
-                            continue;
+                            Action::Cancel
+                        } else {
+                            panel = None;
+                            Action::Command(command)
                         }
-                        panel = None;
-                        Action::Command(command)
                     }
                     Event::Activity(
                         command @ (ActivityCommand::PaperPlane | ActivityCommand::HiddenLeaf),
                     ) => {
                         let (command, unavailable) = match command {
                             ActivityCommand::PaperPlane => {
-                                (PetCommand::PaperPlane, "Рядом мало места для полёта")
+                                (PetCommand::PaperPlane, resource!(PLANE_UNAVAILABLE))
                             }
-                            _ => (
-                                PetCommand::HiddenLeaf,
-                                "Для тайника нужна доступная кромка окна",
-                            ),
+                            _ => (PetCommand::HiddenLeaf, resource!(LEAF_UNAVAILABLE)),
                         };
                         if !pet.can_play(command, epoch.elapsed()) {
                             if let Err(error) = active.set_activity_status(unavailable) {
                                 show_error(&error);
                             }
-                            continue;
+                            Action::Cancel
+                        } else {
+                            panel = None;
+                            Action::Command(command)
                         }
-                        panel = None;
-                        Action::Command(command)
                     }
                     Event::Restart | Event::Close => {
                         persist_size(shown.size, &mut saved_size);
@@ -269,6 +287,24 @@ pub(super) fn run() -> io::Result<Exit> {
             } else {
                 match message.message {
                     CANCEL_PRESS => Action::Cancel,
+                    WM_INPUT => {
+                        // Передаём сообщение оконной процедуре для освобождения данных Win32.
+                        dispatch(&message);
+                        let now = epoch.elapsed();
+                        if let Some(action) = usage_input.ensure_session(now) {
+                            pet.update(action, now);
+                        }
+                        pet.update(Action::UserInput, now);
+                        continue;
+                    }
+                    usage::CHANGED => {
+                        let Some(action) =
+                            usage_input.change(message.lParam as u32, message.wParam as u32)
+                        else {
+                            continue;
+                        };
+                        action
+                    }
                     desktop::CHANGED => {
                         desktop::acknowledge();
                         if !visible {
@@ -299,11 +335,11 @@ pub(super) fn run() -> io::Result<Exit> {
                                 }
                                 action
                             }
-                            Some(pointer::Input::Menu(cursor)) => {
+                            Some(pointer::Input::Menu) => {
                                 if panel.is_some() {
                                     persist_size(shown.size, &mut saved_size);
                                 }
-                                open_pet_menu(&mut panel, hwnd, cursor, icon_variant);
+                                open_pet_menu(&mut panel, hwnd, shown, icon_variant);
                                 Action::Cancel
                             }
                             None => continue,
@@ -320,12 +356,21 @@ pub(super) fn run() -> io::Result<Exit> {
         };
 
         let now = epoch.elapsed();
+        if !matches!(action, Action::UsagePaused(_)) && pet.wake_at().is_some_and(|due| now >= due)
+        {
+            update_due_usage(&mut pet, &mut usage_input, now);
+        }
+        if menu_open != panel.is_some() {
+            menu_open = panel.is_some();
+            pet.update(Action::MenuOpen(menu_open), now);
+        }
         if !visible
             && matches!(action, Action::SetVisible(true))
             && let Ok(desktop) = desktop::snapshot()
         {
             pet.update(Action::SetDesktop(desktop), now);
         }
+        let desktop_changed = matches!(action, Action::SetDesktop(_));
         pet.update(action, now);
         let view = pet.view(now);
         if view.visible && visible {
@@ -339,14 +384,39 @@ pub(super) fn run() -> io::Result<Exit> {
             unsafe { ShowWindow(hwnd, SW_HIDE) };
         }
         prop_layers.show(hwnd, &mut surface, view.props)?;
+        if let Some(active) = &mut panel
+            && !active.follow(view.frame, desktop_changed)?
+        {
+            panel = None;
+            persist_size(view.frame.size, &mut saved_size);
+        }
+        speech::Bubble::sync(
+            &mut bubble,
+            hwnd,
+            &mut surface,
+            view.frame,
+            view.speech,
+            panel.as_ref().map(Panel::placement),
+            desktop_changed,
+        )?;
         visible = view.visible;
         shown = view.frame;
         frame_clock.set_needed(view.needs_timer)?;
     }
 }
 
+fn update_due_usage(pet: &mut Pet, usage: &mut UsageInput, now: Duration) {
+    let (paused, input) = usage.pending_at_deadline();
+    if let Some(action) = paused {
+        pet.update(action, now);
+    }
+    if input {
+        pet.update(Action::UserInput, now);
+    }
+}
+
 fn dispatch(message: &MSG) {
-    // SAFETY: MSG получено от GetMessageW и живёт до конца обоих вызовов.
+    // SAFETY: MSG получено из очереди Win32 и живёт до конца обоих вызовов.
     unsafe {
         TranslateMessage(message);
         DispatchMessageW(message);
@@ -361,8 +431,12 @@ fn settings(size: Size, visible: bool) -> Content {
     }
 }
 
-fn open_pet_menu(panel: &mut Option<Panel>, owner: HWND, cursor: Point, variant: IconVariant) {
-    open_panel(panel, owner, cursor, Content::Activities, variant);
+fn open_pet_menu(panel: &mut Option<Panel>, owner: HWND, frame: Frame, variant: IconVariant) {
+    *panel = None;
+    match Panel::open_for_pet(owner, frame, variant) {
+        Ok(opened) => *panel = Some(opened),
+        Err(error) => show_error(&error),
+    }
 }
 
 fn open_panel(
@@ -407,7 +481,7 @@ fn update_frame(hwnd: HWND, surface: &mut Surface, shown: Frame, next: Frame) ->
             )
         } == 0
         {
-            return Err(last_error("SetWindowPos"));
+            return Err(last_error(resource!(OP_WINDOW_MOVE)));
         }
     }
     Ok(())
@@ -417,7 +491,7 @@ fn starting_position(size: Size) -> io::Result<Point> {
     let mut work = RECT::default();
     // SAFETY: SPI_GETWORKAREA записывает RECT по адресу work.
     if unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut work).cast(), 0) } == 0 {
-        return Err(last_error("SystemParametersInfoW(SPI_GETWORKAREA)"));
+        return Err(last_error(resource!(OP_WORK_AREA)));
     }
     Ok(Point::new(
         (work.right - size.width() - 24).max(work.left),
@@ -432,7 +506,7 @@ impl Window {
         // SAFETY: Нулевой аргумент выбирает главный модуль процесса.
         let instance = unsafe { GetModuleHandleW(null()) };
         if instance.is_null() {
-            return Err(last_error("GetModuleHandleW"));
+            return Err(last_error(resource!(OP_MODULE_HANDLE)));
         }
 
         let class = WNDCLASSW {
@@ -445,7 +519,7 @@ impl Window {
         };
         // SAFETY: class и статическая строка CLASS действительны, window_proc соблюдает ABI Win32.
         if unsafe { RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS } {
-            return Err(last_error("RegisterClassW"));
+            return Err(last_error(resource!(OP_WINDOW_CLASS)));
         }
         // SAFETY: Имя класса зарегистрировано, строки завершены нулём и дополнительных данных нет.
         let hwnd = unsafe {
@@ -465,7 +539,7 @@ impl Window {
             )
         };
         if hwnd.is_null() {
-            return Err(last_error("CreateWindowExW"));
+            return Err(last_error(resource!(OP_WINDOW_CREATE)));
         }
         Ok(Self(hwnd))
     }
@@ -501,6 +575,10 @@ unsafe extern "system" fn window_proc(
         }
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
         WM_POINTERACTIVATE => PA_NOACTIVATE as LRESULT,
+        WM_POWERBROADCAST | WM_WTSSESSION_CHANGE => {
+            usage::post_change(hwnd, message, wparam);
+            1
+        }
         desktop::CHANGED => {
             // Модальный цикл может доставить сообщение напрямую оконной процедуре.
             desktop::acknowledge();
@@ -523,10 +601,7 @@ unsafe extern "system" fn window_proc(
 
 /// Показывает ошибку в диалоге Windows, доступном при запуске без консоли.
 pub(super) fn show_error(error: &io::Error) {
-    let message: Vec<u16> = format!("Ошибка CargoPets\n{error}")
-        .encode_utf16()
-        .chain([0])
-        .collect();
+    let message = wide(&format!(resource!(ERROR_DIALOG), error = error));
     // SAFETY: Обе строки действительны до завершения вызова и завершены нулём.
     unsafe { MessageBoxW(null_mut(), message.as_ptr(), TITLE, MB_ICONERROR) };
     desktop::invalidate();
@@ -534,7 +609,11 @@ pub(super) fn show_error(error: &io::Error) {
 
 fn last_error(operation: &str) -> io::Error {
     let error = io::Error::last_os_error();
-    io::Error::other(format!("{operation}: {error}"))
+    io::Error::other(format!(
+        resource!(ERROR_OPERATION),
+        operation = operation,
+        error = error
+    ))
 }
 
 #[cfg(test)]
@@ -543,10 +622,267 @@ mod tests {
     use windows_sys::Win32::UI::{
         Input::KeyboardAndMouse::GetActiveWindow,
         WindowsAndMessaging::{
-            BM_CLICK, FindWindowExW, PM_REMOVE, PeekMessageW, SendMessageW, WM_CONTEXTMENU,
-            WM_LBUTTONUP,
+            BM_CLICK, FindWindowExW, FindWindowW, GetWindowRect, IsWindow, PM_REMOVE, PeekMessageW,
+            SendMessageW, WM_CONTEXTMENU, WM_LBUTTONUP,
         },
     };
+
+    #[test]
+    fn queued_session_input_wins_over_an_idle_reaction_when_a_desktop_change_is_ready() {
+        let frame_origin = Point::new(150, 744);
+        let window = Window::new(frame_origin, Size::NORMAL).unwrap();
+        let mut usage = UsageInput::new(window.0).unwrap();
+        let desktop = || {
+            crate::pet::Desktop::new(
+                crate::pet::Monitor::new(Point::new(0, 0), Point::new(1000, 940), 900),
+                vec![],
+                vec![],
+            )
+        };
+        let mut pet = Pet::new(frame_origin, Point::new(4, 4), Size::NORMAL, desktop());
+        let deadline = Duration::from_secs(180);
+        // SAFETY: Тест ставит сообщения собственного окна без данных устройств.
+        unsafe {
+            assert_ne!(PostMessageW(window.0, desktop::CHANGED, 0, 0), 0);
+            assert_ne!(PostMessageW(window.0, WM_INPUT, 1, 0), 0);
+        }
+        let mut ready = MSG::default();
+        // SAFETY: Буфер MSG доступен для записи, фильтр выбирает сообщение этого окна.
+        unsafe {
+            assert_ne!(
+                PeekMessageW(
+                    &mut ready,
+                    window.0,
+                    desktop::CHANGED,
+                    desktop::CHANGED,
+                    PM_REMOVE
+                ),
+                0
+            );
+        }
+        update_due_usage(&mut pet, &mut usage, deadline);
+        pet.update(Action::SetDesktop(desktop()), deadline);
+        let view = pet.view(deadline + Duration::from_millis(100));
+        assert_eq!(view.frame.pose, crate::pet::Pose::Idle);
+        assert!(view.speech.is_none());
+        assert_eq!(pet.wake_at(), Some(Duration::from_secs(360)));
+    }
+
+    #[test]
+    fn a_reminder_bubble_appears_above_the_pet_without_stealing_focus_and_clears() {
+        let origin = starting_position(Size::NORMAL).unwrap();
+        let owner = Window::new(origin, Size::NORMAL).unwrap();
+        let frame = Frame {
+            origin,
+            pose: crate::pet::Pose::Idle,
+            size: Size::NORMAL,
+            mirrored: false,
+        };
+        let mut bubble = None;
+        let mut surface = Surface::new().unwrap();
+        // SAFETY: Читаем активное окно текущего потока.
+        let active = unsafe { GetActiveWindow() };
+        speech::Bubble::sync(
+            &mut bubble,
+            owner.0,
+            &mut surface,
+            frame,
+            Some(crate::pet::Speech::Stretch),
+            None,
+            false,
+        )
+        .unwrap();
+        let mut bounds = RECT::default();
+        // SAFETY: Статическое имя класса завершено нулём, RECT доступен для записи.
+        let (hwnd, dpi) = unsafe {
+            let hwnd = FindWindowW(w!("CargoPets.Speech"), resource!(wide REMINDER_STRETCH));
+            assert!(!hwnd.is_null());
+            assert_ne!(GetWindowRect(hwnd, &mut bounds), 0);
+            assert_eq!(GetActiveWindow(), active);
+            (
+                hwnd,
+                windows_sys::Win32::UI::HiDpi::GetDpiForWindow(owner.0).max(96),
+            )
+        };
+        // Верхняя строка кадра содержит прозрачное поле над головой.
+        let visible_top = origin.y + idle_visible_top();
+        assert!(
+            (0..=popup::scale(4, dpi)).contains(&(visible_top - bounds.bottom)),
+            "облачко должно быть рядом с видимой частью кадра"
+        );
+        assert!((bounds.left..bounds.right).contains(&(origin.x + 72)));
+        let large = Frame {
+            size: Size::from_percent(200),
+            origin: starting_position(Size::from_percent(200)).unwrap(),
+            ..frame
+        };
+        speech::Bubble::sync(
+            &mut bubble,
+            owner.0,
+            &mut surface,
+            large,
+            Some(crate::pet::Speech::Stretch),
+            None,
+            false,
+        )
+        .unwrap();
+        // SAFETY: Реплика уже показана, RECT доступен для записи.
+        unsafe { assert_ne!(GetWindowRect(hwnd, &mut bounds), 0) };
+        let visible_top = large.origin.y + 2 * idle_visible_top();
+        assert!((0..=popup::scale(4, dpi)).contains(&(visible_top - bounds.bottom)));
+
+        speech::Bubble::sync(&mut bubble, owner.0, &mut surface, frame, None, None, false).unwrap();
+        // SAFETY: IsWindow проверяет дескриптор, в том числе после уничтожения.
+        assert_eq!(unsafe { IsWindow(hwnd) }, 0);
+    }
+
+    #[test]
+    fn a_speech_bubble_grows_for_wrapped_text_and_shrinks_for_a_short_reply() {
+        let origin = starting_position(Size::NORMAL).unwrap();
+        let owner = Window::new(origin, Size::NORMAL).unwrap();
+        let frame = Frame {
+            origin,
+            pose: crate::pet::Pose::Idle,
+            size: Size::NORMAL,
+            mirrored: false,
+        };
+        let mut bubble = None;
+        let mut surface = Surface::new().unwrap();
+        let mut bounds_for = |line: &'static str| {
+            speech::Bubble::sync(
+                &mut bubble,
+                owner.0,
+                &mut surface,
+                frame,
+                Some(crate::pet::Speech::Line(line)),
+                None,
+                false,
+            )
+            .unwrap();
+            let mut bounds = RECT::default();
+            let title: Vec<u16> = line.encode_utf16().chain([0]).collect();
+            // SAFETY: Обе строки завершены нулём, RECT доступен для записи.
+            unsafe {
+                let hwnd = FindWindowW(w!("CargoPets.Speech"), title.as_ptr());
+                assert_ne!(GetWindowRect(hwnd, &mut bounds), 0);
+            }
+            [bounds.right - bounds.left, bounds.bottom - bounds.top]
+        };
+        let short = bounds_for("Привет!");
+        let long = bounds_for("Самое время немного отдохнуть и посмотреть в окно.");
+        assert!(short[0] < long[0], "длинной реплике нужно больше ширины");
+        assert!(short[1] < long[1], "реплика с переносом должна быть выше");
+        assert_eq!(bounds_for("Привет!"), short);
+    }
+
+    fn idle_visible_top() -> i32 {
+        let mut reader = png::Decoder::new(std::io::Cursor::new(include_bytes!(
+            "../../assets/cat/idle.png"
+        )))
+        .read_info()
+        .unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let frame = reader.next_frame(&mut pixels).unwrap();
+        pixels
+            .chunks_exact(frame.line_size)
+            .position(|row| row.iter().skip(3).step_by(4).any(|&alpha| alpha > 0))
+            .unwrap() as i32
+    }
+
+    #[test]
+    fn a_bubble_near_the_top_edge_leaves_the_context_menu_accessible() {
+        let work = popup::work_area(Point::new(0, 0)).unwrap();
+        let origin = Point::new(work.left + 5, work.top + 5);
+        let owner = Window::new(origin, Size::NORMAL).unwrap();
+        let frame = Frame {
+            origin,
+            pose: crate::pet::Pose::Idle,
+            size: Size::NORMAL,
+            mirrored: false,
+        };
+        let panel = Panel::open_for_pet(owner.0, frame, IconVariant::Amber).unwrap();
+        let mut bubble = None;
+        let mut surface = Surface::new().unwrap();
+        speech::Bubble::sync(
+            &mut bubble,
+            owner.0,
+            &mut surface,
+            frame,
+            Some(crate::pet::Speech::RestEyes),
+            Some(panel.placement()),
+            false,
+        )
+        .unwrap();
+        let mut bounds = RECT::default();
+        let mut menu = RECT::default();
+        // SAFETY: Имена класса и окна статические, RECT доступны для записи.
+        unsafe {
+            let hwnd = FindWindowW(w!("CargoPets.Speech"), resource!(wide REMINDER_EYES));
+            assert_ne!(GetWindowRect(hwnd, &mut bounds), 0);
+            assert_ne!(GetWindowRect(GetActiveWindow(), &mut menu), 0);
+        }
+        assert!(bounds.top >= work.top && bounds.bottom <= work.bottom);
+        assert!(bounds.left >= work.left && bounds.right <= work.right);
+        assert!(
+            menu.right <= bounds.left
+                || menu.left >= bounds.right
+                || menu.bottom <= bounds.top
+                || menu.top >= bounds.bottom
+        );
+    }
+
+    #[test]
+    fn a_context_menu_opened_at_the_screen_corner_leaves_the_pet_uncovered() {
+        let origin = starting_position(Size::NORMAL).unwrap();
+        let owner = Window::new(origin, Size::NORMAL).unwrap();
+        let mut panel = None;
+        open_pet_menu(
+            &mut panel,
+            owner.0,
+            Frame {
+                origin,
+                pose: crate::pet::Pose::Idle,
+                size: Size::NORMAL,
+                mirrored: false,
+            },
+            IconVariant::Amber,
+        );
+        let mut panel = panel.unwrap();
+        let mut body = RECT::default();
+        let mut menu = RECT::default();
+        // SAFETY: Окна принадлежат текущему потоку, RECT доступны для записи.
+        unsafe {
+            assert_ne!(GetWindowRect(owner.0, &mut body), 0);
+            assert_ne!(GetWindowRect(GetActiveWindow(), &mut menu), 0);
+        }
+        assert!(
+            menu.right <= body.left
+                || menu.left >= body.right
+                || menu.bottom <= body.top
+                || menu.top >= body.bottom,
+            "панель перекрывает окно питомца"
+        );
+
+        panel
+            .replace(settings(Size::NORMAL, true), IconVariant::Amber)
+            .unwrap();
+        let new_frame = Frame {
+            origin: Point::new(origin.x - 100, origin.y - 90),
+            size: Size::from_percent(150),
+            pose: crate::pet::Pose::Idle,
+            mirrored: false,
+        };
+        assert!(panel.follow(new_frame, true).unwrap());
+        // SAFETY: Окно панели остаётся активным, RECT доступен для записи.
+        unsafe { assert_ne!(GetWindowRect(GetActiveWindow(), &mut menu), 0) };
+        let body = popup::frame_bounds(new_frame);
+        assert!(
+            menu.right <= body.left
+                || menu.left >= body.right
+                || menu.bottom <= body.top
+                || menu.top >= body.bottom
+        );
+    }
 
     #[test]
     fn the_pet_context_menu_offers_actions_and_a_settings_entry_immediately() {
@@ -555,7 +891,12 @@ mod tests {
         open_pet_menu(
             &mut panel,
             owner.0,
-            Point::new(110, 650),
+            Frame {
+                origin: Point::new(0, 0),
+                pose: crate::pet::Pose::Idle,
+                size: Size::NORMAL,
+                mirrored: false,
+            },
             IconVariant::Amber,
         );
         let panel = panel.unwrap();
@@ -564,12 +905,11 @@ mod tests {
             let menu = GetActiveWindow();
             assert!(!menu.is_null());
             for label in [
-                w!("Покормить"),
-                w!("Дать воды"),
-                w!("Уложить спать"),
-                w!("Прыжок между окнами"),
-                w!("Самолётик"),
-                w!("Спрятанный лист"),
+                resource!(wide FEED),
+                resource!(wide SLEEP),
+                resource!(wide WINDOW_JUMP),
+                resource!(wide PAPER_PLANE),
+                resource!(wide HIDDEN_LEAF),
             ] {
                 let command = FindWindowExW(menu, null_mut(), w!("BUTTON"), label);
                 assert!(
@@ -578,13 +918,16 @@ mod tests {
                 );
             }
             for label in [
+                w!("Сказать что-нибудь"),
                 w!("Пузыри"),
                 w!("Отменить действие"),
                 w!("Подглядеть сбоку"),
+                w!("Дать воды"),
             ] {
                 assert!(FindWindowExW(menu, null_mut(), w!("BUTTON"), label).is_null());
             }
-            let settings = FindWindowExW(menu, null_mut(), w!("BUTTON"), w!("Настройки"));
+            let settings =
+                FindWindowExW(menu, null_mut(), w!("BUTTON"), resource!(wide NAV_SETTINGS));
             assert!(!settings.is_null());
             SendMessageW(settings, BM_CLICK, 0, 0);
             let mut message = MSG::default();

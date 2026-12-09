@@ -2,13 +2,11 @@ use std::time::Duration;
 
 use super::{
     Frame, Point, Pose, Prop, Props, Size,
-    animation::{self, Animation, Landmark, LandmarkName},
+    animation::{self, Animation},
 };
 
 const STROKE_ONSET: Duration = Duration::from_millis(160);
 const STROKE_LINGER: Duration = Duration::from_millis(430);
-const LIFT_CHIN: Landmark = Pose::DrinkLift.landmark(LandmarkName::Chin);
-const BOWL_WATER: Landmark = Pose::BowlFxStill.landmark(LandmarkName::WaterSurface);
 
 /// Отложенная реакция на поглаживание с удержанием позы до паузы указателя.
 #[derive(Clone, Copy)]
@@ -68,32 +66,17 @@ impl Stroking {
     }
 }
 
-/// Действие ухода с предметом, который остаётся рядом с питомцем.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum CareKind {
-    /// Кормление веточкой.
-    Feed,
-    /// Питьё из миски.
-    Drink,
-}
-
-/// Воспроизведение ухода относительно текущей опоры.
+/// Показывает кормление веточкой относительно текущей опоры.
 #[derive(Clone, Copy)]
-pub(super) struct Care {
-    kind: CareKind,
+pub(super) struct Feeding {
     body: Animation,
 }
 
-impl Care {
+impl Feeding {
     /// Строит последовательность с началом в момент принятия команды.
-    pub(super) const fn new(kind: CareKind, now: Duration) -> Self {
-        let frames = match kind {
-            CareKind::Feed => animation::FEED,
-            CareKind::Drink => animation::DRINK,
-        };
+    pub(super) const fn new(now: Duration) -> Self {
         Self {
-            kind,
-            body: Animation::new(now, frames),
+            body: Animation::new(now, animation::FEED),
         }
     }
 
@@ -107,63 +90,24 @@ impl Care {
         self.body.ends_at()
     }
 
-    /// Выбирает слой ветки или воды, сохраняя регистрацию при редких кадрах.
+    /// Выбирает кадр ветки по достигнутой фазе кормления.
     pub(super) fn show_props(self, now: Duration, body: Frame, props: &mut Props) {
-        let Some(body_pose) = self.pose(now) else {
+        if self.pose(now).is_none_or(|pose| pose == Pose::FeedSwallow) {
             return;
-        };
-        match self.kind {
-            CareKind::Feed if body_pose == Pose::FeedSwallow => {}
-            CareKind::Feed => {
-                let pose = if self.reached(Pose::FeedBiteSecond, now) {
-                    Pose::BranchFxBare
-                } else if self.reached(Pose::FeedBiteFirst, now) {
-                    Pose::BranchFxOneLeaf
-                } else {
-                    Pose::BranchFxTwoLeaves
-                };
-                props[0] = Some(attached(body, pose, animation::BRANCH_FX_ATTACHMENT));
-            }
-            CareKind::Drink => {
-                let lift = self
-                    .body
-                    .starts_pose(Pose::DrinkLift)
-                    .filter(|time| *time <= now);
-                let bowl_pose = if lift.is_none() && self.reached(Pose::DrinkSip, now) {
-                    Pose::BowlFxRipple
-                } else {
-                    Pose::BowlFxStill
-                };
-                let bowl = attached(body, bowl_pose, animation::BOWL_FX_ATTACHMENT);
-                props[0] = Some(bowl);
-                if let Some(start) = lift {
-                    props[1] = water_drop(body, bowl, start, now);
-                }
-            }
         }
+        let pose = if self.reached(Pose::FeedBiteSecond, now) {
+            Pose::BranchFxBare
+        } else if self.reached(Pose::FeedBiteFirst, now) {
+            Pose::BranchFxOneLeaf
+        } else {
+            Pose::BranchFxTwoLeaves
+        };
+        props[0] = Some(attached(body, pose, animation::BRANCH_FX_ATTACHMENT));
     }
 
     fn reached(self, pose: Pose, now: Duration) -> bool {
         self.body.starts_pose(pose).is_some_and(|time| time <= now)
     }
-}
-
-fn water_drop(body: Frame, bowl: Prop, start: Duration, now: Duration) -> Option<Prop> {
-    let flight = Animation::new(start, animation::WATER_DROP_FX);
-    let drop = flight.frame_at(now)?;
-    let mut prop = attached(body, drop.pose, LIFT_CHIN.point());
-    let water = BOWL_WATER.offset(bowl.size, bowl.mirrored);
-    let end = Point::new(bowl.anchor.x + water.x, bowl.anchor.y + water.y);
-    let splash = flight.starts_pose(Pose::WaterDropFxSplash)?;
-    let duration = splash.saturating_sub(start).as_millis().max(1);
-    let elapsed = now.saturating_sub(start).as_millis().min(duration);
-    let interpolate =
-        |from, to| from + (i128::from(to - from) * elapsed as i128 / duration as i128) as i32;
-    prop.anchor = Point::new(
-        interpolate(prop.anchor.x, end.x),
-        interpolate(prop.anchor.y, end.y),
-    );
-    Some(prop)
 }
 
 fn attached(frame: Frame, pose: Pose, local: Point) -> Prop {
@@ -261,7 +205,7 @@ mod tests {
 
     #[test]
     fn the_empty_branch_clears_when_the_pet_swallows() {
-        let feeding = Care::new(CareKind::Feed, Duration::ZERO);
+        let feeding = Feeding::new(Duration::ZERO);
         let body = Frame {
             origin: Point::new(0, 0),
             pose: Pose::FeedChewSecond,

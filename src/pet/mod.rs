@@ -4,21 +4,26 @@ mod games;
 mod gesture;
 mod leaf;
 mod physics;
+mod routine;
 mod traversal;
 
 use std::time::Duration;
 
+use crate::text::resource;
+
 pub(crate) use animation::Pose;
 
-use activity::{Affection, Care, CareKind, Stroking, sleeping_prop};
+use activity::{Affection, Feeding, Stroking, sleeping_prop};
 use animation::{Animation, CLICK_JUMP, LAND_HARD, LAND_SOFT};
 use games::{Game, GameRandom, Playfield};
 use gesture::{Drag, Stroke};
 use leaf::{LeafRun, LeafWalk};
 use physics::{Fall, WindowSupport};
+use routine::Routine;
 use traversal::{Jump, LeafSite, LeafStep, Walk, plan_leaf_route, random_leaf_site};
 
 pub(crate) use physics::{Desktop, Ledge, Monitor, Side, WindowId};
+pub(crate) use routine::Speech;
 
 // Координаты опоры лап в исходном холсте совпадают у всех поз.
 const PAWS_X: i32 = 68;
@@ -126,6 +131,12 @@ pub(crate) enum Action {
     SetDesktop(Desktop),
     /// Предлагает питомцу выполнить действие из панели.
     Command(PetCommand),
+    /// Сигнал ввода от текущего сеанса без данных клавиатуры или мыши.
+    UserInput,
+    /// Приостанавливает или возобновляет учёт времени использования компьютера.
+    UsagePaused(bool),
+    /// Учитывает открытие панели при планировании реакций в простое.
+    MenuOpen(bool),
     /// Наступление очередного момента проверки кадра.
     Tick,
 }
@@ -135,8 +146,6 @@ pub(crate) enum Action {
 pub(crate) enum PetCommand {
     /// Предлагает питомцу веточку с двумя листьями.
     Feed,
-    /// Ставит рядом миску с водой.
-    Drink,
     /// Укладывает питомца спать на текущей опоре.
     Sleep,
     /// Прыгает на ближайшую доступную кромку другого окна.
@@ -177,6 +186,8 @@ pub(crate) struct View {
     activity_active: bool,
     /// Видимый реквизит и временные эффекты.
     pub(crate) props: Props,
+    /// Видимая реплика с ограниченным сроком показа.
+    pub(crate) speech: Option<Speech>,
 }
 
 enum Press {
@@ -204,7 +215,7 @@ enum Motion {
     Riding(Animation, bool),
     Sleeping(Animation),
     Stroking(Stroking),
-    Care(Care),
+    Feeding(Feeding),
     Walk(Walk),
     LeafWalk(LeafWalk),
     Jump(Jump),
@@ -223,6 +234,9 @@ pub(crate) struct Pet {
     game: Option<Game>,
     leaf: Option<LeafRun>,
     game_random: GameRandom,
+    reaction_random: GameRandom,
+    routine: Routine,
+    menu_open: bool,
     affection: Affection,
     support: Option<WindowSupport>,
     walk_allowed_at: Duration,
@@ -241,9 +255,10 @@ impl Pet {
         origin: Point,
         drag_threshold: Point,
         size: Size,
-        desktop: Desktop,
+        mut desktop: Desktop,
         seed: u64,
     ) -> Self {
+        desktop.set_headroom(size.scale(PAWS_Y));
         let mut pet = Self {
             feet: Point::new(origin.x + size.scale(PAWS_X), origin.y + size.scale(PAWS_Y)),
             size,
@@ -256,6 +271,9 @@ impl Pet {
             game: None,
             leaf: None,
             game_random: GameRandom::new(seed),
+            reaction_random: GameRandom::new(seed),
+            routine: Routine::default(),
+            menu_open: false,
             affection: Affection::default(),
             support: None,
             walk_allowed_at: Duration::ZERO,
@@ -267,6 +285,25 @@ impl Pet {
 
     /// Применяет событие с отметкой времени от общего монотонного начала отсчёта.
     pub(crate) fn update(&mut self, action: Action, now: Duration) {
+        if matches!(action, Action::UserInput) {
+            self.routine.input(now);
+            return;
+        }
+        if let Action::MenuOpen(open) = action {
+            self.menu_open = open;
+            self.sync_idle(now);
+            return;
+        }
+        if matches!(
+            action,
+            Action::Press(_)
+                | Action::Move(_)
+                | Action::Hover(_)
+                | Action::Release(_)
+                | Action::Command(_)
+        ) {
+            self.routine.input(now);
+        }
         self.affection.advance(now);
         if matches!(self.motion, Motion::Stroking(stroking) if stroking.ends_at() <= now) {
             self.stroke = None;
@@ -299,11 +336,11 @@ impl Pet {
                 }
             }
             Action::SetDesktop(desktop) => self.set_desktop(desktop, now),
-            Action::Command(
-                command @ (PetCommand::Sleep | PetCommand::Feed | PetCommand::Drink),
-            ) if self.visible
-                && self.press.is_none()
-                && !matches!(self.motion, Motion::Falling(..) | Motion::Jump(_)) =>
+            Action::UsagePaused(paused) => self.routine.set_paused(paused, now),
+            Action::Command(command @ (PetCommand::Sleep | PetCommand::Feed))
+                if self.visible
+                    && self.press.is_none()
+                    && !matches!(self.motion, Motion::Falling(..) | Motion::Jump(_)) =>
             {
                 self.stroke = None;
                 self.affection.interrupt(true);
@@ -311,11 +348,10 @@ impl Pet {
                 self.leaf = None;
                 self.motion = match command {
                     PetCommand::Feed => {
-                        let care = Care::new(CareKind::Feed, now);
+                        let care = Feeding::new(now);
                         self.affection.after(care.ends_at());
-                        Motion::Care(care)
+                        Motion::Feeding(care)
                     }
-                    PetCommand::Drink => Motion::Care(Care::new(CareKind::Drink, now)),
                     _ => Motion::Sleeping(Animation::new(now, animation::SLEEP_ENTER)),
                 };
             }
@@ -352,7 +388,7 @@ impl Pet {
                 }
             }
             Action::Command(_) => {}
-            Action::Tick => {}
+            Action::Tick | Action::UserInput | Action::MenuOpen(_) => {}
         }
         self.advance_game(now);
         self.apply_gravity(now);
@@ -362,6 +398,12 @@ impl Pet {
         if self.restore_stretch {
             self.stretch_after_restore(now);
         }
+        self.advance_routine(now);
+    }
+
+    /// Возвращает ближайший срок некадрового события от той же точки отсчёта.
+    pub(crate) fn wake_at(&self) -> Option<Duration> {
+        self.routine.wake_at(self.visible)
     }
 
     /// Проверяет доступность команды перемещения по открытому краю в текущем снимке.
@@ -400,7 +442,7 @@ impl Pet {
         let activity_active = matches!(
             self.motion,
             Motion::Sleeping(_) | Motion::Walk(_) | Motion::LeafWalk(_) | Motion::Jump(_)
-        ) || matches!(self.motion, Motion::Care(care) if care.pose(now).is_some())
+        ) || matches!(self.motion, Motion::Feeding(care) if care.pose(now).is_some())
             || self.leaf.is_some()
             || game.as_ref().is_some_and(|scene| !scene.finished);
         if !animated
@@ -425,7 +467,7 @@ impl Pet {
             if let Some(scene) = game {
                 props = scene.props;
             }
-            if let Motion::Care(care) = self.motion {
+            if let Motion::Feeding(care) = self.motion {
                 care.show_props(now, frame, &mut props);
             }
             if let Motion::Sleeping(body) = self.motion {
@@ -446,11 +488,51 @@ impl Pet {
         }
         View {
             frame,
-            needs_timer: self.visible && (animated || props[4].is_some()),
+            needs_timer: self.visible
+                && (animated
+                    || props[4].is_some()
+                    || self.leaf.as_ref().is_some_and(LeafRun::falling)),
             visible: self.visible,
             activity_active: self.visible && activity_active,
             props,
+            speech: self.visible.then(|| self.routine.speech_at(now)).flatten(),
         }
+    }
+
+    fn advance_routine(&mut self, now: Duration) {
+        self.sync_idle(now);
+        if self.routine.idle_due(now)
+            && self.press.is_none()
+            && self.game.is_none()
+            && self.leaf.is_none()
+            && self.seated_site().is_some()
+            && self.presentation(now).0 == Pose::Idle
+        {
+            match self.reaction_random.next() % 3 {
+                0 => {
+                    self.motion = Motion::Reaction(Animation::new(now, animation::RESTORE_STRETCH))
+                }
+                1 => self.motion = Motion::Reaction(Animation::new(now, CLICK_JUMP)),
+                _ => self.speak(now),
+            }
+        }
+        self.routine.advance(now, self.visible);
+    }
+
+    fn sync_idle(&mut self, now: Duration) {
+        let awake = !matches!(self.motion, Motion::Sleeping(_));
+        self.routine
+            .set_idle_enabled(self.visible && awake && !self.menu_open, now);
+    }
+
+    fn speak(&mut self, now: Duration) {
+        let lines = [
+            resource!(SPEECH_HELLO),
+            resource!(SPEECH_HOW_ARE_YOU),
+            resource!(SPEECH_LEAVES),
+        ];
+        let index = (self.reaction_random.next() % lines.len() as u64) as usize;
+        self.routine.speak(Speech::Line(lines[index]), now);
     }
 
     fn press(&mut self, cursor: Point, now: Duration) {
@@ -466,7 +548,10 @@ impl Pet {
                     let radius = u64::from(self.size.scale(16).unsigned_abs());
                     let x = u64::from(prop.anchor.x.abs_diff(cursor.x));
                     let y = u64::from(prop.anchor.y.abs_diff(cursor.y));
-                    x <= radius && y <= radius && x * x + y * y <= radius * radius
+                    prop.interactive
+                        && x <= radius
+                        && y <= radius
+                        && x * x + y * y <= radius * radius
                 })
             {
                 self.press = Some(Press::Leaf {
@@ -570,6 +655,7 @@ impl Pet {
             return;
         }
         self.size = size;
+        self.desktop.set_headroom(size.scale(PAWS_Y));
         self.press = None;
         self.stroke = None;
         self.game = None;
@@ -580,7 +666,7 @@ impl Pet {
             self.motion = Motion::Resting;
         }
         if let Some(leaf) = &mut self.leaf {
-            leaf.refresh_site(&self.desktop, size);
+            leaf.refresh_site(&self.desktop, size, now);
             leaf.retry(now);
         }
     }
@@ -666,6 +752,9 @@ impl Pet {
     }
 
     fn advance_leaf(&mut self, now: Duration) {
+        if let Some(leaf) = &mut self.leaf {
+            leaf.advance_fall(now);
+        }
         if self.leaf.as_ref().is_some_and(|leaf| leaf.finished(now)) {
             self.leaf = None;
         }
@@ -743,13 +832,14 @@ impl Pet {
         self.motion = Motion::Reaction(Animation::new(start, animation::RESTORE_STRETCH));
     }
 
-    fn set_desktop(&mut self, desktop: Desktop, now: Duration) {
+    fn set_desktop(&mut self, mut desktop: Desktop, now: Duration) {
+        desktop.set_headroom(self.size.scale(PAWS_Y));
         let last_field = self.game.as_ref().map(|_| self.playfield(self.feet));
         let last_feet = self.feet;
         let target_moved = self
             .leaf
             .as_mut()
-            .is_some_and(|leaf| leaf.refresh_site(&desktop, self.size));
+            .is_some_and(|leaf| leaf.refresh_site(&desktop, self.size, now));
         if self.support.is_none() && self.game.is_some() {
             let (feet, floor) = desktop.ground(self.feet);
             if feet != self.feet || floor != self.feet.y || desktop.floor_y(feet) != floor {
@@ -775,7 +865,7 @@ impl Pet {
                         self.motion,
                         Motion::Sleeping(_) | Motion::Stroking(_) | Motion::Walk(_)
                     )
-                    && !matches!(self.motion, Motion::Care(care) if care.pose(now).is_some())
+                    && !matches!(self.motion, Motion::Feeding(care) if care.pose(now).is_some())
                     && !matches!(self.motion, Motion::Reaction(reaction)
                         | Motion::Landing { animation: reaction, .. } if reaction.frame_at(now).is_some())
                 {
@@ -994,7 +1084,7 @@ impl Pet {
             Motion::Stroking(stroking) => stroking
                 .pose(now)
                 .map_or((Pose::Idle, 0, false, false), |pose| (pose, 0, false, true)),
-            Motion::Care(care) => care
+            Motion::Feeding(care) => care
                 .pose(now)
                 .map_or((Pose::Idle, 0, false, false), |pose| (pose, 0, false, true)),
             Motion::Falling(_, surprise) => (
@@ -1271,6 +1361,151 @@ mod tests {
     }
 
     #[test]
+    fn an_awake_pet_reacts_after_each_three_minutes_without_input() {
+        let origin = Point::new(100, 744);
+        let mut outcomes = Vec::new();
+        for seed in 0..12 {
+            let mut pet = Pet::with_seed(
+                origin,
+                Point::new(4, 4),
+                Size::NORMAL,
+                desktop(vec![]),
+                seed,
+            );
+            let rest = pet.view(at(0)).frame;
+            pet.update(Action::UserInput, at(20_000));
+            for millis in [199_999, 379_999] {
+                pet.update(Action::Tick, at(millis));
+                let before = pet.view(at(millis));
+                assert_eq!(before.frame, rest);
+                assert!(before.speech.is_none());
+                assert!(!before.needs_timer);
+                assert_eq!(pet.wake_at(), Some(at(millis + 1)));
+
+                pet.update(Action::Tick, at(millis + 1));
+                let reaction = pet.view(at(millis + 101));
+                let outcome = (reaction.frame.pose, reaction.speech);
+                assert_ne!(outcome, (rest.pose, None));
+                if !outcomes.contains(&outcome) {
+                    outcomes.push(outcome);
+                }
+                pet.update(Action::Tick, at(millis + 20_000));
+            }
+        }
+        assert!(
+            outcomes.len() > 1,
+            "the pet chooses among different visible reactions"
+        );
+    }
+
+    #[test]
+    fn putting_the_pet_to_sleep_disables_idle_reactions_until_after_waking() {
+        let mut pet = Pet::new(
+            Point::new(100, 744),
+            Point::new(4, 4),
+            Size::NORMAL,
+            desktop(vec![]),
+        );
+        pet.update(Action::Command(PetCommand::Sleep), at(0));
+        pet.update(Action::Tick, at(1000));
+        let sleeping = pet.view(at(1000)).frame;
+        assert!(pet.wake_at().is_none());
+        pet.update(Action::Tick, at(540_000));
+        assert_eq!(pet.view(at(540_000)).frame, sleeping);
+        assert!(pet.view(at(540_000)).speech.is_none());
+
+        let head = Point::new(157, 815);
+        pet.update(Action::Press(head), at(600_000));
+        pet.update(Action::Release(head), at(600_000));
+        pet.update(Action::Tick, at(779_999));
+        assert_eq!(pet.view(at(779_999)).frame.pose, Pose::Idle);
+        assert_eq!(pet.wake_at(), Some(at(780_000)));
+        pet.update(Action::Tick, at(780_000));
+        let reaction = pet.view(at(780_100));
+        assert!(reaction.frame.pose != Pose::Idle || reaction.speech.is_some());
+    }
+
+    #[test]
+    fn the_pet_can_show_a_line_without_starting_a_frame_timer() {
+        let idle_deadline = at(180_000);
+        let mut pet = (0..12)
+            .find_map(|seed| {
+                let mut pet = Pet::with_seed(
+                    Point::new(100, 744),
+                    Point::new(4, 4),
+                    Size::NORMAL,
+                    desktop(vec![]),
+                    seed,
+                );
+                pet.update(Action::Tick, idle_deadline);
+                pet.view(idle_deadline).speech.map(|_| pet)
+            })
+            .expect("an idle reaction can show a line");
+        let speaking = pet.view(idle_deadline);
+        assert!(
+            speaking
+                .speech
+                .is_some_and(|speech| !speech.text().is_empty())
+        );
+        assert!(!speaking.needs_timer);
+        let expires = pet.wake_at().unwrap();
+        assert!(pet.view(expires - at(1)).speech.is_some());
+        pet.update(Action::Tick, expires);
+        assert!(pet.view(expires).speech.is_none());
+    }
+
+    #[test]
+    fn break_reminders_alternate_after_hours_of_use_across_a_locked_session() {
+        let mut pet = seated(Point::new(100, 500));
+        // Учитываются 30 минут до блокировки и 30 минут после разблокировки.
+        for minute in 0..30 {
+            pet.update(Action::UserInput, at(minute * 60_000));
+        }
+        pet.update(Action::UsagePaused(true), at(30 * 60_000));
+        pet.update(Action::Tick, at(150 * 60_000));
+        assert!(pet.view(at(150 * 60_000)).speech.is_none());
+
+        pet.update(Action::UsagePaused(false), at(150 * 60_000));
+        for minute in 150..180 {
+            pet.update(Action::UserInput, at(minute * 60_000));
+        }
+        pet.update(Action::Tick, at(180 * 60_000 - 1));
+        assert!(pet.view(at(180 * 60_000 - 1)).speech.is_none());
+        pet.update(Action::Tick, at(180 * 60_000));
+        let first = pet.view(at(180 * 60_000));
+        assert_eq!(first.speech, Some(Speech::Stretch));
+        assert!(!first.needs_timer);
+
+        for minute in 180..240 {
+            pet.update(Action::UserInput, at(minute * 60_000));
+        }
+        pet.update(Action::Tick, at(240 * 60_000));
+        assert_eq!(pet.view(at(240 * 60_000)).speech, Some(Speech::RestEyes));
+    }
+
+    #[test]
+    fn a_late_tick_still_shows_the_break_earned_at_the_end_of_an_active_interval() {
+        let mut pet = seated(Point::new(100, 500));
+        pet.update(Action::Command(PetCommand::Sleep), at(0));
+        for minute in 0..=57 {
+            pet.update(Action::UserInput, at(minute * 60_000));
+        }
+        assert_eq!(pet.wake_at(), Some(at(3_600_000)));
+        pet.update(Action::Tick, at(3_600_001));
+        assert_eq!(pet.view(at(3_600_001)).speech, Some(Speech::Stretch));
+    }
+
+    #[test]
+    fn occasional_input_separated_by_hours_does_not_count_as_continuous_use() {
+        let mut pet = seated(Point::new(100, 500));
+        for hour in 0..5 {
+            pet.update(Action::UserInput, at(hour * 3_600_000));
+            pet.update(Action::Tick, at(hour * 3_600_000 + 179_999));
+            assert!(pet.view(at(hour * 3_600_000 + 179_999)).speech.is_none());
+        }
+    }
+
+    #[test]
     fn three_body_movements_trigger_a_stroke_at_fast_and_slow_speeds() {
         for percent in [20, 100, 200] {
             for times in [[100, 101, 102, 103], [100, 1700, 5300, 8900]] {
@@ -1369,47 +1604,6 @@ mod tests {
                 .all(|prop| prop.is_none())
         );
         assert!(!pet.view(at(1900)).needs_timer);
-    }
-
-    #[test]
-    fn a_missed_drinking_tick_still_shows_the_drop_and_clears_the_bowl_once() {
-        let mut pet = seated(Point::new(700, 500));
-        pet.update(Action::Command(PetCommand::Drink), at(100));
-        let bowl = pet.view(at(100)).props[0].expect("bowl at the start");
-        let sipping = pet.view(at(670)).props[0].expect("bowl during a sip");
-        assert_ne!(bowl.pose, sipping.pose);
-        assert_eq!(bowl.anchor, sipping.anchor);
-        assert_eq!(bowl.anchor, Point::new(800, 656));
-        pet.update(Action::Tick, at(1120));
-        let lifting = pet.view(at(1120));
-        assert_eq!(lifting.props[0], Some(bowl));
-        assert!(lifting.props[1].is_some());
-        pet.update(Action::Tick, at(1600));
-        assert!(
-            pet.view(at(1600))
-                .props
-                .into_iter()
-                .all(|prop| prop.is_none())
-        );
-        assert!(!pet.view(at(1600)).needs_timer);
-    }
-
-    #[test]
-    fn a_water_drop_starts_at_the_chin_and_splashes_at_the_bowl_surface() {
-        for (percent, chin, water) in [
-            (20, Point::new(774, 647), Point::new(774, 652)),
-            (100, Point::new(798, 612), Point::new(800, 640)),
-            (200, Point::new(828, 568), Point::new(832, 624)),
-        ] {
-            let mut pet = seated(Point::new(700, 500));
-            pet.update(Action::Resize(Size::from_percent(percent)), at(10));
-            pet.update(Action::Command(PetCommand::Drink), at(100));
-            let release = pet.view(at(1024)).props[1].expect("released drop");
-            let splash = pet.view(at(1305)).props[1].expect("splash at the water");
-            assert_ne!(release.pose, splash.pose);
-            assert_eq!(release.anchor, chin, "{percent}%");
-            assert_eq!(splash.anchor, water, "{percent}%");
-        }
     }
 
     #[test]
@@ -2122,6 +2316,113 @@ mod tests {
 
     fn top(id: u64, left: i32, right: i32, y: i32) -> Ledge {
         Ledge::for_window(left, right, Point::new(left, y), right, WindowId::new(id))
+    }
+
+    #[test]
+    fn a_drop_skips_edges_without_room_for_the_scaled_pet() {
+        for (percent, height, landing_y) in [(50, 78, 140), (100, 156, 450), (200, 312, 450)] {
+            let size = Size::from_percent(percent);
+            let mut pet = Pet::new(
+                Point::new(280, 20 - height),
+                Point::new(4, 4),
+                size,
+                desktop(vec![top(1, 200, 650, 140), top(2, 200, 650, 450)]),
+            );
+            pet.update(Action::Tick, at(1300));
+            assert_eq!(pet.view(at(1300)).frame.origin.y + height, landing_y);
+        }
+    }
+
+    #[test]
+    fn moving_the_perch_too_close_to_the_screen_top_makes_the_pet_drop() {
+        let mut pet = Pet::new(
+            Point::new(280, 244),
+            Point::new(4, 4),
+            Size::NORMAL,
+            desktop(vec![top(1, 200, 650, 400), top(2, 200, 650, 600)]),
+        );
+        pet.update(
+            Action::SetDesktop(desktop(vec![top(1, 200, 650, 155), top(2, 200, 650, 600)])),
+            at(100),
+        );
+        pet.update(Action::Tick, at(900));
+        assert_eq!(pet.view(at(900)).frame.origin.y + 156, 600);
+    }
+
+    #[test]
+    fn a_window_jump_requires_enough_headroom_at_the_destination() {
+        for (destination_y, reachable) in [(155, false), (156, true)] {
+            let pet = Pet::new(
+                Point::new(105, 174),
+                Point::new(4, 4),
+                Size::NORMAL,
+                desktop(vec![top(1, 100, 250, 330), top(2, 300, 480, destination_y)]),
+            );
+            assert_eq!(pet.can_navigate(PetCommand::WindowJump, at(0)), reachable);
+        }
+    }
+
+    #[test]
+    fn a_released_leaf_falls_through_intermediate_positions_to_the_first_ledge() {
+        let mut pet = Pet::new(
+            Point::new(332, 744),
+            Point::new(4, 4),
+            Size::NORMAL,
+            desktop(vec![top(1, 200, 540, 650), top(2, 200, 540, 780)]),
+        );
+        pet.update(Action::Command(PetCommand::HiddenLeaf), at(0));
+        let original = pet.view(at(0)).props[0].unwrap().anchor;
+        let release = Point::new(336, 300);
+        pet.update(Action::Press(original), at(5));
+        pet.update(Action::Release(release), at(20));
+        assert_eq!(pet.view(at(20)).props[0].unwrap().anchor, release);
+        assert!(pet.view(at(20)).needs_timer);
+
+        let mut previous = release.y;
+        for millis in [120, 220, 320] {
+            pet.update(Action::Tick, at(millis));
+            let leaf = pet.view(at(millis)).props[0].unwrap();
+            assert_eq!(leaf.anchor.x, release.x);
+            assert!((previous + 1..632).contains(&leaf.anchor.y));
+            previous = leaf.anchor.y;
+        }
+
+        pet.update(Action::Tick, at(1000));
+        let landed = pet.view(at(1000)).props[0].unwrap();
+        assert_eq!(landed.anchor, Point::new(336, 632));
+        assert!(landed.interactive);
+    }
+
+    #[test]
+    fn a_leaf_released_at_the_left_work_area_edge_glides_to_a_reachable_floor_column() {
+        let screen = Monitor::new(Point::new(0, 0), Point::new(1000, 950), 900)
+            .with_work_bounds(Point::new(64, 0), Point::new(1000, 900));
+        let mut pet = Pet::new(
+            Point::new(632, 744),
+            Point::new(4, 4),
+            Size::NORMAL,
+            Desktop::new(screen, vec![], vec![]),
+        );
+        pet.update(Action::Command(PetCommand::HiddenLeaf), at(0));
+        let original = pet.view(at(0)).props[0].unwrap().anchor;
+        let release = Point::new(0, 300);
+        pet.update(Action::Press(original), at(5));
+        pet.update(Action::Release(release), at(20));
+        assert_eq!(pet.view(at(20)).props[0].unwrap().anchor, release);
+        pet.update(Action::Tick, at(600));
+        let flying = pet.view(at(600)).props[0].unwrap().anchor;
+        assert!((1..100).contains(&flying.x));
+        assert!((301..882).contains(&flying.y));
+        pet.update(Action::Tick, at(1400));
+        assert_eq!(
+            pet.view(at(1400)).props[0].unwrap().anchor,
+            Point::new(100, 882)
+        );
+
+        assert!((1420..6900).step_by(20).any(|millis| {
+            pet.update(Action::Tick, at(millis));
+            pet.view(at(millis)).frame.pose == Pose::LeafFoundBite
+        }));
     }
 
     #[test]

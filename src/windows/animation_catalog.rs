@@ -33,14 +33,6 @@ const ASSET_SOURCES: &[&[u8]] = &[
     )),
     include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/assets/characters/giraffe/prop/bowl_fx/ripple.png"
-    )),
-    include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/assets/characters/giraffe/prop/bowl_fx/still.png"
-    )),
-    include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
         "/assets/characters/giraffe/prop/branch_fx/bare.png"
     )),
     include_bytes!(concat!(
@@ -126,30 +118,6 @@ const ASSET_SOURCES: &[&[u8]] = &[
     include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/assets/characters/giraffe/body/drag_up/reach.png"
-    )),
-    include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/assets/characters/giraffe/body/drink/brace.png"
-    )),
-    include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/assets/characters/giraffe/body/drink/lift.png"
-    )),
-    include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/assets/characters/giraffe/body/drink/lower.png"
-    )),
-    include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/assets/characters/giraffe/body/drink/recover.png"
-    )),
-    include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/assets/characters/giraffe/body/drink/sip.png"
-    )),
-    include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/assets/characters/giraffe/body/drink/sip_pause.png"
     )),
     include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -437,18 +405,6 @@ const ASSET_SOURCES: &[&[u8]] = &[
     )),
     include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/assets/characters/giraffe/prop/water_drop_fx/fall.png"
-    )),
-    include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/assets/characters/giraffe/prop/water_drop_fx/release.png"
-    )),
-    include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/assets/characters/giraffe/prop/water_drop_fx/splash.png"
-    )),
-    include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
         "/assets/characters/giraffe/body/window_ride/balance.png"
     )),
     include_bytes!(concat!(
@@ -471,17 +427,9 @@ const ASSET_CANVASES: &[[i32; 4]] = &[
     [144, 160, 68, 156],
     [144, 160, 68, 156],
     [144, 160, 68, 156],
-    [64, 32, 32, 28],
-    [64, 32, 32, 28],
     [64, 48, 8, 24],
     [64, 48, 8, 24],
     [64, 48, 8, 24],
-    [144, 160, 68, 156],
-    [144, 160, 68, 156],
-    [144, 160, 68, 156],
-    [144, 160, 68, 156],
-    [144, 160, 68, 156],
-    [144, 160, 68, 156],
     [144, 160, 68, 156],
     [144, 160, 68, 156],
     [144, 160, 68, 156],
@@ -572,9 +520,6 @@ const ASSET_CANVASES: &[[i32; 4]] = &[
     [144, 160, 68, 156],
     [144, 160, 68, 156],
     [144, 160, 68, 156],
-    [32, 32, 16, 16],
-    [32, 32, 16, 16],
-    [32, 32, 16, 16],
     [144, 160, 68, 156],
     [144, 160, 68, 156],
     [144, 160, 68, 156],

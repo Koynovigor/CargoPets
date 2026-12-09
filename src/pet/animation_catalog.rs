@@ -18,10 +18,6 @@ pub(crate) enum Pose {
     Recovery,
     /// Кадр `baseline/takeoff`.
     Takeoff,
-    /// Кадр `bowl_fx/ripple`.
-    BowlFxRipple,
-    /// Кадр `bowl_fx/still`.
-    BowlFxStill,
     /// Кадр `branch_fx/bare`.
     BranchFxBare,
     /// Кадр `branch_fx/one_leaf`.
@@ -66,18 +62,6 @@ pub(crate) enum Pose {
     DragUpGather,
     /// Кадр `drag_up/reach`.
     DragUpReach,
-    /// Кадр `drink/brace`.
-    DrinkBrace,
-    /// Кадр `drink/lift`.
-    DrinkLift,
-    /// Кадр `drink/lower`.
-    DrinkLower,
-    /// Кадр `drink/recover`.
-    DrinkRecover,
-    /// Кадр `drink/sip`.
-    DrinkSip,
-    /// Кадр `drink/sip_pause`.
-    DrinkSipPause,
     /// Кадр `feed/bite_first`.
     FeedBiteFirst,
     /// Кадр `feed/bite_second`.
@@ -220,12 +204,6 @@ pub(crate) enum Pose {
     SupportSurpriseStartle,
     /// Кадр `support_surprise/tuck`.
     SupportSurpriseTuck,
-    /// Кадр `water_drop_fx/fall`.
-    WaterDropFxFall,
-    /// Кадр `water_drop_fx/release`.
-    WaterDropFxRelease,
-    /// Кадр `water_drop_fx/splash`.
-    WaterDropFxSplash,
     /// Кадр `window_ride/balance`.
     WindowRideBalance,
     /// Кадр `window_ride/lean`.
@@ -240,9 +218,6 @@ impl Pose {
         self as usize
     }
 }
-
-/// Привязка клипа `bowl_fx` в исходном холсте тела.
-pub(super) const BOWL_FX_ATTACHMENT: Point = Point::new(100, 156);
 
 /// Привязка клипа `branch_fx` в исходном холсте тела.
 pub(super) const BRANCH_FX_ATTACHMENT: Point = Point::new(89, 116);
@@ -300,17 +275,6 @@ pub(super) const DRAG_UP: &[Cel] = &[
     cel(Pose::DragUpReach, 124, 0),
     cel(Pose::DragUpGather, 111, 0),
     cel(Pose::DragUpExtend, 124, 0),
-];
-
-/// Кадры клипа `drink` в порядке воспроизведения.
-#[rustfmt::skip]
-pub(super) const DRINK: &[Cel] = &[
-    cel(Pose::DrinkBrace, 228, 0),
-    cel(Pose::DrinkLower, 280, 0),
-    cel(Pose::DrinkSip, 234, 0),
-    cel(Pose::DrinkSipPause, 182, 0),
-    cel(Pose::DrinkLift, 241, 0),
-    cel(Pose::DrinkRecover, 208, 0),
 ];
 
 /// Кадры клипа `feed` в порядке воспроизведения.
@@ -480,14 +444,6 @@ pub(super) const SUPPORT_SURPRISE: &[Cel] = &[
     cel(Pose::SupportSurpriseTuck, 150, 0),
 ];
 
-/// Кадры клипа `water_drop_fx` в порядке воспроизведения.
-#[rustfmt::skip]
-pub(super) const WATER_DROP_FX: &[Cel] = &[
-    cel(Pose::WaterDropFxRelease, 130, 0),
-    cel(Pose::WaterDropFxFall, 143, 0),
-    cel(Pose::WaterDropFxSplash, 130, 0),
-];
-
 /// Кадры клипа `window_ride` в порядке воспроизведения.
 #[rustfmt::skip]
 pub(super) const WINDOW_RIDE: &[Cel] = &[
@@ -499,8 +455,6 @@ pub(super) const WINDOW_RIDE: &[Cel] = &[
 /// Именованная точка исходного изображения.
 #[derive(Clone, Copy)]
 pub(super) enum LandmarkName {
-    /// Точка `chin`.
-    Chin,
     /// Точка `contact`.
     Contact,
     /// Точка `head_top`.
@@ -511,20 +465,13 @@ pub(super) enum LandmarkName {
     LeafTipNear,
     /// Точка `mouth`.
     Mouth,
-    /// Точка `water_surface`.
-    WaterSurface,
 }
 
 #[rustfmt::skip]
 const LANDMARKS: &[(Pose, LandmarkName, Landmark)] = &[
-    (Pose::BowlFxRipple, LandmarkName::WaterSurface, Landmark::new(Point::new(32, 12), Point::new(32, 28), 64)),
-    (Pose::BowlFxStill, LandmarkName::WaterSurface, Landmark::new(Point::new(32, 12), Point::new(32, 28), 64)),
     (Pose::BranchFxOneLeaf, LandmarkName::LeafTipFar, Landmark::new(Point::new(35, 12), Point::new(8, 24), 64)),
     (Pose::BranchFxTwoLeaves, LandmarkName::LeafTipFar, Landmark::new(Point::new(35, 12), Point::new(8, 24), 64)),
     (Pose::BranchFxTwoLeaves, LandmarkName::LeafTipNear, Landmark::new(Point::new(15, 18), Point::new(8, 24), 64)),
-    (Pose::DrinkLift, LandmarkName::Chin, Landmark::new(Point::new(98, 112), Point::new(68, 156), 144)),
-    (Pose::DrinkSip, LandmarkName::Mouth, Landmark::new(Point::new(100, 140), Point::new(68, 156), 144)),
-    (Pose::DrinkSipPause, LandmarkName::Mouth, Landmark::new(Point::new(100, 135), Point::new(68, 156), 144)),
     (Pose::FeedBiteFirst, LandmarkName::Mouth, Landmark::new(Point::new(96, 110), Point::new(68, 156), 144)),
     (Pose::FeedBiteSecond, LandmarkName::Mouth, Landmark::new(Point::new(116, 104), Point::new(68, 156), 144)),
     (Pose::FeedReachFirst, LandmarkName::Mouth, Landmark::new(Point::new(94, 111), Point::new(68, 156), 144)),

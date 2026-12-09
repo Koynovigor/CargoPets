@@ -9,8 +9,8 @@ use windows_sys::{
         UI::{
             Shell::{
                 NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-                NIM_SETVERSION, NINF_KEY, NIN_SELECT, NOTIFYICONDATAW,
-                NOTIFYICONIDENTIFIER, NOTIFYICON_VERSION_4, Shell_NotifyIconGetRect, Shell_NotifyIconW,
+                NIM_SETVERSION, NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
+                NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
             },
             WindowsAndMessaging::{
                 ChangeWindowMessageFilterEx, GetCursorPos, GetSystemMetrics, MSG, MSGFLT_ALLOW,
@@ -21,6 +21,8 @@ use windows_sys::{
     },
     w,
 };
+
+use crate::text::resource;
 
 use crate::pet::Point;
 
@@ -84,7 +86,7 @@ impl Tray {
         // SAFETY: Имя сообщения завершено нулём и действует весь сеанс.
         let message = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         if message == 0 {
-            return Err(last_error("RegisterWindowMessageW(TaskbarCreated)"));
+            return Err(last_error(resource!(OP_TASKBAR_MESSAGE)));
         }
         TASKBAR_CREATED.store(message, Ordering::Relaxed);
         // SAFETY: Фильтр касается только сообщений Explorer для этого окна после запуска с повышенными правами.
@@ -116,9 +118,7 @@ impl Tray {
             };
             // SAFETY: Значок и структура остаются действительными до возврата Shell_NotifyIconW.
             if unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) } == 0 {
-                return Err(io::Error::other(
-                    "Не удалось обновить значок CargoPets в трее",
-                ));
+                return Err(io::Error::other(resource!(ERROR_TRAY_UPDATE)));
             }
         }
         self.icon = icon;
@@ -187,8 +187,16 @@ impl Tray {
             hIcon: self.icon.handle(),
             ..NOTIFYICONDATAW::default()
         };
-        for (target, unit) in data.szTip.iter_mut().zip("CargoPets".encode_utf16()) {
-            *target = unit;
+        let mut offset = 0;
+        for character in resource!(APP_NAME).chars() {
+            let mut buffer = [0; 2];
+            let units = character.encode_utf16(&mut buffer);
+            let end = offset + units.len();
+            if end >= data.szTip.len() {
+                break;
+            }
+            data.szTip[offset..end].copy_from_slice(units);
+            offset = end;
         }
         data
     }

@@ -8,6 +8,8 @@ use windows_sys::{
     core::PCWSTR,
 };
 
+use crate::text::resource;
+
 use super::last_error;
 
 /// Вариант значка CargoPets для панели и области уведомлений.
@@ -51,7 +53,7 @@ impl Icon {
         // SAFETY: Нулевой аргумент выбирает главный модуль процесса.
         let module = unsafe { GetModuleHandleW(null()) };
         if module.is_null() {
-            return Err(last_error("GetModuleHandleW"));
+            return Err(last_error(resource!(OP_MODULE_HANDLE)));
         }
         // SAFETY: Идентификатор задаёт встроенную группу ICO, модуль живёт весь процесс.
         let icon = unsafe {
@@ -65,7 +67,7 @@ impl Icon {
             )
         };
         if icon.is_null() {
-            return Err(last_error("LoadImageW (значок CargoPets)"));
+            return Err(last_error(resource!(OP_ICON_LOAD)));
         }
         Ok(Self(icon))
     }

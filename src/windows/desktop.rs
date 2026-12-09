@@ -13,8 +13,8 @@ use windows_sys::{
         Graphics::{
             Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
             Gdi::{
-                EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
-                MONITORINFO, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint,
+                EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY,
+                MONITORINFO, MonitorFromPoint,
             },
         },
         UI::{
@@ -33,6 +33,8 @@ use windows_sys::{
     },
     core::BOOL,
 };
+
+use crate::text::resource;
 
 use crate::pet::{Desktop, Ledge, Monitor, Point, WindowId};
 
@@ -99,7 +101,7 @@ impl Watch {
                 )
             };
             if hook.is_null() {
-                return Err(last_error("SetWinEventHook"));
+                return Err(last_error(resource!(OP_WATCH_WINDOWS)));
             }
             watch.0.push(hook);
         }
@@ -184,7 +186,7 @@ unsafe extern "system" fn window_event(
 pub(super) fn snapshot() -> io::Result<Desktop> {
     // SAFETY: Начало координат принадлежит основному монитору.
     let primary = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
-    let floor = work_area(primary).ok_or_else(|| last_error("GetMonitorInfoW"))?;
+    let floor = work_area(primary).ok_or_else(|| last_error(resource!(OP_MONITOR_INFO)))?;
 
     let mut monitors = Vec::<HMONITOR>::new();
     // SAFETY: EnumDisplayMonitors синхронно передаёт указатель на живой вектор в collect_monitor.
@@ -197,7 +199,7 @@ pub(super) fn snapshot() -> io::Result<Desktop> {
         )
     } == 0
     {
-        return Err(last_error("EnumDisplayMonitors"));
+        return Err(last_error(resource!(OP_ENUM_MONITORS)));
     }
     let other = monitors
         .into_iter()
@@ -265,7 +267,7 @@ fn window_frames(exclude_process: u32) -> io::Result<Vec<WindowFrame>> {
     };
     // SAFETY: EnumWindows перечисляет окна синхронно, windows живёт до конца вызова.
     if unsafe { EnumWindows(Some(collect_window), (&raw mut windows) as LPARAM) } == 0 {
-        return Err(last_error("EnumWindows"));
+        return Err(last_error(resource!(OP_ENUM_WINDOWS)));
     }
     Ok(windows.frames)
 }
@@ -409,8 +411,8 @@ mod tests {
 
     use windows_sys::{
         Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, MSG, PM_REMOVE, PeekMessageW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
-            SW_SHOWNOACTIVATE, SetWindowLongW,
+            CreateWindowExW, DestroyWindow, MSG, PM_REMOVE, PeekMessageW, SW_HIDE,
+            SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongW,
             SetWindowPos, ShowWindow, WS_EX_NOACTIVATE, WS_POPUP,
         },
         w,
@@ -477,7 +479,7 @@ mod tests {
         let monitor = monitor_from_info(&MONITORINFO {
             rcMonitor: RECT {
                 left: 0,
-                top: 0,
+                top: -150,
                 right: 1000,
                 bottom: 850,
             },

@@ -75,8 +75,9 @@ These instructions apply throughout CargoPets.
 ## Runtime resource use
 
 - Keep the desktop pet event-driven.
-  When idle, it must wait for operating system messages without polling, animation timers, or recurring redraws.
-- Schedule work only while handling input or playing a reaction.
+  When idle, wait for operating system messages or the next behavior deadline without periodic input polling, animation timers, or recurring redraws.
+- Schedule frame updates only while handling input or playing a reaction.
+  Use individual deadlines for idle reactions, break reminders, and speech dismissal.
   Reuse rendering resources and update the window only when its position or visible frame changes.
 - Keep runtime dependencies and assets limited to what the application needs.
   For changes to input, rendering, or scheduling, check idle CPU time and working-set memory in a representative Windows run and record the conditions in [PLAN.md](PLAN.md).
@@ -90,6 +91,9 @@ These instructions apply throughout CargoPets.
 
 ## Documentation ownership
 
+- Keep application and installer copy in the [localization catalog](docs/localization.md), including any application-authored error details shown to users.
+  The build resolves keys and checks Rust format arguments, and Windows tests exercise the resulting text and controls.
+  Keep protocol identifiers, file names, and system or dependency error details under their existing ownership.
 - Keep the personal noncommercial use terms in English in [LICENSE](LICENSE), including the allowance for private local modifications and the restrictions on commercial use and redistribution.
   Keep the license notice and link near the top of the README so repository visitors see the restriction before the installation instructions.
   Keep the README summary and Cargo license file declaration aligned with the license, and verify that the license is included in Cargo's package file list when licensing or packaging changes.

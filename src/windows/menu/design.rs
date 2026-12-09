@@ -1,6 +1,6 @@
 //! Цветовые роли, базовая типографика и общие примитивы панели.
 
-use std::ptr::null_mut;
+use std::{io, ptr::null_mut};
 
 use windows_sys::{
     Win32::UI::{
@@ -11,23 +11,29 @@ use windows_sys::{
         HiDpi::GetDpiForWindow,
         Input::KeyboardAndMouse::GetFocus,
         WindowsAndMessaging::{
-            AW_ACTIVATE, AW_BLEND, AnimateWindow, DI_NORMAL, DrawIconEx, GWLP_USERDATA,
-            GetClientRect, GetWindowLongPtrW, HICON, ICON_SMALL, SPI_GETCLIENTAREAANIMATION,
-            SW_SHOW, SendMessageW, ShowWindow, SystemParametersInfoW, WM_GETFONT, WM_GETICON,
+            DI_NORMAL, DrawIconEx, GWLP_USERDATA, GetClientRect, GetParent, GetWindowLongPtrW,
+            GetWindowTextLengthW, GetWindowTextW, HICON, ICON_SMALL, SPI_GETCLIENTAREAANIMATION,
+            SendMessageW, SystemParametersInfoW, WM_GETFONT, WM_GETICON,
         },
     },
     Win32::{
-        Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT},
+        Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, SIZE},
         Graphics::Gdi::{
-            BeginPaint, CreateFontW, DC_BRUSH, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER,
-            DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DrawTextW, EndPaint, FillRect,
-            FrameRect, GRADIENT_FILL_RECT_H, GRADIENT_RECT, GetStockObject, GradientFill, HDC,
-            HFONT, NULL_PEN, PAINTSTRUCT, RestoreDC, RoundRect, SaveDC, SelectObject, SetBkMode,
-            SetDCBrushColor, SetTextColor, TRANSPARENT, TRIVERTEX,
+            BeginPaint, CreateCompatibleDC, DC_BRUSH, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS,
+            DT_NOPREFIX, DT_WORDBREAK, DeleteDC, DrawTextW, EndPaint, FillRect, FrameRect,
+            GRADIENT_FILL_RECT_H, GRADIENT_RECT, GetStockObject, GetTextExtentPoint32W,
+            GradientFill, HDC, HFONT, NULL_PEN, PAINTSTRUCT, RestoreDC, RoundRect, SaveDC,
+            SelectObject, SetBkMode, SetDCBrushColor, SetTextColor, TRANSPARENT, TRIVERTEX,
         },
     },
-    w,
 };
+
+use crate::{
+    text::resource,
+    windows::{last_error, popup::TAIL},
+};
+
+pub(super) use crate::windows::popup::{font, scale};
 
 /// Поверхность панели и фон контролов.
 pub(super) const SURFACE: COLORREF = rgb(31, 24, 34);
@@ -42,15 +48,11 @@ const ACCENT_LIGHT: COLORREF = rgb(255, 210, 142);
 const TRACK: COLORREF = rgb(111, 81, 93);
 /// Размер общего знака в панели при 96 DPI.
 pub(super) const ICON_SIZE: i32 = 24;
-const FADE_IN_MS: u32 = 120;
+/// Горизонтальный отступ текста кнопки при 96 DPI.
+pub(super) const BUTTON_TEXT_INSET: i32 = 10;
 
 const fn rgb(r: u32, g: u32, b: u32) -> COLORREF {
     r | (g << 8) | (b << 16)
-}
-
-/// Переводит размер из 96 DPI в пиксели окна.
-pub(super) fn scale(value: i32, dpi: u32) -> i32 {
-    (value * dpi as i32 + 48) / 96
 }
 
 /// Возвращает масштаб разметки, сохранённый панелью при открытии.
@@ -58,48 +60,99 @@ pub(super) fn panel_dpi(window: HWND) -> u32 {
     // SAFETY: Панель хранит обычное число в своём поле пользовательских данных.
     unsafe {
         let dpi = GetWindowLongPtrW(window, GWLP_USERDATA);
-        if dpi > 0 {
-            dpi as u32
+        if dpi != 0 {
+            dpi.unsigned_abs() as u32
         } else {
             GetDpiForWindow(window).max(96)
         }
     }
 }
 
-/// Создаёт шрифт Segoe UI, который вызывающий код освобождает после закрытия панели.
-pub(super) fn font(size: i32, dpi: u32, weight: i32) -> HFONT {
-    // SAFETY: Имя семейства статическое и завершено нулём.
-    unsafe {
-        CreateFontW(
-            -scale(size, dpi),
-            0,
-            0,
-            0,
-            weight,
-            0,
-            0,
-            0,
-            u32::from(DEFAULT_CHARSET),
-            0,
-            0,
-            0,
-            u32::from(DEFAULT_PITCH),
-            w!("Segoe UI"),
-        )
+/// Возвращает поле прикреплённой панели, оставленное для её хвостика.
+pub(super) fn panel_inset(window: HWND, dpi: u32) -> i32 {
+    // SAFETY: Отрицательный знак сохранённого числа DPI отмечает прикреплённую панель.
+    if unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } < 0 {
+        scale(TAIL, dpi).max(1)
+    } else {
+        0
     }
 }
 
-/// Показывает панель с коротким фейдом при включённых системных анимациях.
-pub(super) fn show(window: HWND) {
+/// Возвращает системное предпочтение для анимации интерфейса.
+pub(super) fn animations_enabled() -> bool {
     let mut animate = 0i32;
-    // SAFETY: Настройка записывает BOOL, а окно принадлежит текущему потоку.
+    // SAFETY: Настройка записывает BOOL в переменную текущего потока.
     unsafe {
-        let enabled =
-            SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut animate).cast(), 0) != 0
-                && animate != 0;
-        if !enabled || AnimateWindow(window, FADE_IN_MS, AW_BLEND | AW_ACTIVATE) == 0 {
-            ShowWindow(window, SW_SHOW);
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut animate).cast(), 0) != 0
+            && animate != 0
+    }
+}
+
+/// Владеет контекстом GDI для измерения подписей в выбранном шрифте.
+pub(super) struct Measure(HDC);
+
+impl Measure {
+    /// Создаёт контекст, совместимый с экраном.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку, если Win32 не создаёт контекст.
+    pub(super) fn new() -> io::Result<Self> {
+        // SAFETY: Нулевой дескриптор выбирает экранный контекст.
+        let dc = unsafe { CreateCompatibleDC(null_mut()) };
+        if dc.is_null() {
+            return Err(last_error(resource!(OP_DRAW_CONTEXT)));
         }
+        Ok(Self(dc))
+    }
+
+    /// Измеряет ширину однострочной подписи в пикселях заданного шрифта.
+    pub(super) fn width(&self, font: HFONT, text: &str) -> i32 {
+        // SAFETY: Шрифт и строка действительны на время вызова, выбор шрифта восстанавливается.
+        unsafe {
+            let previous = SelectObject(self.0, font);
+            let maximum = text
+                .lines()
+                .map(|line| {
+                    let units: Vec<u16> = line.encode_utf16().collect();
+                    let mut size = SIZE::default();
+                    GetTextExtentPoint32W(self.0, units.as_ptr(), units.len() as i32, &mut size);
+                    size.cx
+                })
+                .max()
+                .unwrap_or(0);
+            SelectObject(self.0, previous);
+            maximum
+        }
+    }
+
+    /// Измеряет высоту сообщения с переносом в пределах заданной ширины.
+    pub(super) fn wrapped_height(&self, font: HFONT, text: &str, width: i32) -> i32 {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let mut rect = RECT {
+            right: width,
+            ..RECT::default()
+        };
+        // SAFETY: Шрифт, строка и прямоугольник действительны до конца вызова.
+        unsafe {
+            let previous = SelectObject(self.0, font);
+            let height = DrawTextW(
+                self.0,
+                units.as_ptr(),
+                units.len() as i32,
+                &mut rect,
+                DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX,
+            );
+            SelectObject(self.0, previous);
+            height
+        }
+    }
+}
+
+impl Drop for Measure {
+    fn drop(&mut self) {
+        // SAFETY: Контекст принадлежит этому объекту, выбранные шрифты уже восстановлены.
+        unsafe { DeleteDC(self.0) };
     }
 }
 
@@ -165,17 +218,30 @@ fn rounded(dc: HDC, rect: RECT, radius: i32, color: COLORREF) {
     }
 }
 
-fn text(dc: HDC, mut rect: RECT, value: &[u16], color: COLORREF) {
+fn text(dc: HDC, mut rect: RECT, value: &[u16], color: COLORREF, dpi: u32) {
+    let inset = scale(BUTTON_TEXT_INSET, dpi);
+    rect.left += inset;
+    rect.right -= inset;
+    let flags = DT_CENTER | DT_WORDBREAK | DT_NOPREFIX;
+    let mut measured = rect;
     // SAFETY: DrawTextW получает длину строки и доступный прямоугольник для расчёта.
     unsafe {
         SetBkMode(dc, TRANSPARENT as i32);
         SetTextColor(dc, color);
+        let height = DrawTextW(
+            dc,
+            value.as_ptr(),
+            value.len() as i32,
+            &mut measured,
+            flags | DT_CALCRECT,
+        );
+        rect.top += ((rect.bottom - rect.top - height) / 2).max(0);
         DrawTextW(
             dc,
             value.as_ptr(),
             value.len() as i32,
             &mut rect,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            flags | DT_END_ELLIPSIS,
         );
     }
 }
@@ -192,7 +258,7 @@ pub(super) fn paint_background(window: HWND) -> LRESULT {
     0
 }
 
-/// Рисует фон и знак в переданном контексте, включая кадр системного фейда.
+/// Рисует фон и знак в переданном контексте, в том числе по запросу WM_PRINTCLIENT.
 pub(super) fn paint_surface(window: HWND, dc: HDC) {
     let mut area = RECT::default();
     // SAFETY: HWND и HDC действуют во время WM_PAINT или WM_PRINTCLIENT.
@@ -203,10 +269,11 @@ pub(super) fn paint_surface(window: HWND, dc: HDC) {
         if !icon.is_null() {
             let dpi = panel_dpi(window);
             let size = scale(ICON_SIZE, dpi);
+            let inset = panel_inset(window, dpi);
             DrawIconEx(
                 dc,
-                scale(16, dpi),
-                scale(19, dpi),
+                scale(16, dpi) + inset,
+                scale(19, dpi) + inset,
                 icon,
                 size,
                 size,
@@ -227,7 +294,6 @@ pub(super) fn paint_button(item: &DRAWITEMSTRUCT) {
     } else {
         TEXT
     };
-    let mut label = [0u16; 64];
     // SAFETY: DRAWITEMSTRUCT содержит живые HDC и HWND, GDI-состояние восстанавливается после вывода.
     unsafe {
         let state = SaveDC(item.hDC);
@@ -235,12 +301,11 @@ pub(super) fn paint_button(item: &DRAWITEMSTRUCT) {
         if !font.is_null() {
             SelectObject(item.hDC, font);
         }
-        let length = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW(
-            item.hwndItem,
-            label.as_mut_ptr(),
-            label.len() as i32,
-        );
-        let radius = scale(10, GetDpiForWindow(item.hwndItem).max(96));
+        let capacity = GetWindowTextLengthW(item.hwndItem) + 1;
+        let mut label = vec![0u16; capacity as usize];
+        let length = GetWindowTextW(item.hwndItem, label.as_mut_ptr(), capacity);
+        let dpi = panel_dpi(GetParent(item.hwndItem));
+        let radius = scale(10, dpi);
         fill(item.hDC, item.rcItem, SURFACE);
         rounded(item.hDC, item.rcItem, radius, background);
         text(
@@ -248,6 +313,7 @@ pub(super) fn paint_button(item: &DRAWITEMSTRUCT) {
             item.rcItem,
             &label[..length.max(0) as usize],
             color,
+            dpi,
         );
         RestoreDC(item.hDC, state);
     }

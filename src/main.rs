@@ -2,6 +2,7 @@
 
 #[cfg(any(windows, test))]
 mod pet;
+mod text;
 #[cfg(windows)]
 mod windows;
 
@@ -23,7 +24,7 @@ fn main() -> std::process::ExitCode {
 
     #[cfg(not(windows))]
     {
-        eprintln!("CargoPets запускается только в Windows.");
+        eprintln!("{}", text::resource!(UNSUPPORTED_PLATFORM));
         std::process::ExitCode::FAILURE
     }
 }

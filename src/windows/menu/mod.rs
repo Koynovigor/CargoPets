@@ -4,37 +4,40 @@ mod design;
 use std::{
     io,
     ptr::{null, null_mut},
+    time::{Duration, Instant},
 };
 
 use windows_sys::{
     Win32::{
         Foundation::{
-            ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+            ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM,
         },
         Graphics::Gdi::{
-            DC_BRUSH, DeleteObject, GetMonitorInfoW, GetStockObject, HFONT, InvalidateRect, MONITORINFO,
-            MONITOR_DEFAULTTONEAREST, MonitorFromPoint, RDW_ALLCHILDREN,
-            RDW_INVALIDATE, RedrawWindow, SetBkMode, SetDCBrushColor, SetTextColor, TRANSPARENT,
+            DC_BRUSH, DeleteObject, GetStockObject, HFONT, InvalidateRect, RDW_ALLCHILDREN,
+            RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, SetBkMode, SetDCBrushColor, SetTextColor,
+            TRANSPARENT,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Accessibility::NotifyWinEvent,
             Controls::{
-                DRAWITEMSTRUCT, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, NMCUSTOMDRAW, NMHDR,
-                NM_CUSTOMDRAW, TB_ENDTRACK,
+                DRAWITEMSTRUCT, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
+                NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, TB_ENDTRACK,
             },
             HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::{IsWindowEnabled, SetFocus, VK_ESCAPE},
             WindowsAndMessaging::{
                 BN_CLICKED, BS_OWNERDRAW, CHILDID_SELF, CS_DROPSHADOW, CreateWindowExW,
-                DefWindowProcW, DestroyWindow, EVENT_OBJECT_NAMECHANGE,
-                GWLP_USERDATA, GW_CHILD, GW_OWNER, GetDlgCtrlID, GetDlgItem, GetWindow, ICON_SMALL, IDC_ARROW, IsChild,
-                IsDialogMessageW, LoadCursorW, MSG, OBJID_CLIENT, PostMessageW, RegisterClassW,
-                SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
-                SetWindowPos, SetWindowTextW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CLOSE,
-                WM_COMMAND, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_HSCROLL, WM_KEYDOWN, WM_NOTIFY,
-                WM_PAINT, WM_PRINTCLIENT, WM_SETFONT, WM_SETICON, WNDCLASSW, WS_CHILD,
-                WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+                DefWindowProcW, DestroyWindow, EVENT_OBJECT_NAMECHANGE, GW_CHILD, GW_OWNER,
+                GWLP_USERDATA, GetDlgCtrlID, GetDlgItem, GetWindow, ICON_SMALL, IDC_ARROW, IsChild,
+                IsDialogMessageW, KillTimer, LWA_ALPHA, LoadCursorW, MSG, OBJID_CLIENT,
+                PostMessageW, RegisterClassW, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
+                SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer,
+                SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, WA_INACTIVE,
+                WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_DRAWITEM,
+                WM_HSCROLL, WM_KEYDOWN, WM_NOTIFY, WM_PAINT, WM_PRINTCLIENT, WM_SETFONT,
+                WM_SETICON, WM_SETREDRAW, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN,
+                WS_EX_CONTROLPARENT, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
                 WS_VISIBLE,
             },
         },
@@ -43,14 +46,19 @@ use windows_sys::{
     w,
 };
 
-use crate::pet::{Point, Size};
+use crate::{
+    pet::{Frame, Point, Size},
+    text::{resource, wide},
+};
 
 use super::{
     brand::{Icon, IconVariant},
     last_error,
+    popup::{Placement, Preference, TAIL, frame_bounds, frame_center, work_area},
 };
 
 pub(super) use contents::Content;
+use contents::{PageSize, PageSizes};
 
 const CLASS: PCWSTR = w!("CargoPets.Settings");
 const VALUE: i32 = 10;
@@ -77,6 +85,9 @@ const COMMIT_SIZE: usize = 0x100;
 const ACTIVITY_MESSAGE: usize = 0x200;
 const MESSAGE: u32 = WM_APP + 1;
 const TBM_GETPOS: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_USER;
+const PAGE_FADE_TIMER: usize = 1;
+const PAGE_FADE_DURATION: Duration = Duration::from_millis(120);
+const PAGE_FADE_START: u8 = 190;
 
 /// Действие пользователя в панели, передаваемое владельцу.
 pub(super) enum Event {
@@ -112,8 +123,6 @@ pub(super) enum Event {
 pub(super) enum ActivityCommand {
     /// Кормит питомца листом.
     Feed = 20,
-    /// Даёт питомцу воду.
-    Drink,
     /// Укладывает питомца спать.
     Sleep,
     /// Запрашивает прыжок на кромку другого окна.
@@ -128,7 +137,6 @@ impl ActivityCommand {
     fn from_control(id: i32) -> Option<Self> {
         [
             Self::Feed,
-            Self::Drink,
             Self::Sleep,
             Self::WindowJump,
             Self::PaperPlane,
@@ -139,13 +147,94 @@ impl ActivityCommand {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Anchor {
+    Cursor(Point),
+    Pet(Frame),
+}
+
+impl Anchor {
+    fn work_area(self) -> Option<RECT> {
+        work_area(match self {
+            Self::Cursor(point) => point,
+            Self::Pet(frame) => frame_center(frame),
+        })
+    }
+
+    fn placement(self, dimensions: [i32; 2], dpi: u32) -> Option<Placement> {
+        let extent = dimensions.map(|pixels| design::scale(pixels, dpi));
+        let [width, height] = extent;
+        let area = self.work_area();
+        match self {
+            Self::Cursor(point) => Some(Placement::plain(
+                position(point, width, height, area),
+                extent,
+            )),
+            Self::Pet(frame) => {
+                let inset = design::scale(TAIL, dpi).max(1);
+                Placement::adjacent(
+                    frame_bounds(frame),
+                    area?,
+                    extent.map(|value| value + 2 * inset),
+                    inset,
+                    Preference::Beside,
+                    None,
+                )
+            }
+        }
+    }
+
+    fn fit_dpi(self, dpi: u32, [width, height]: [i32; 2], area: Option<RECT>) -> u32 {
+        let Some(work) = area else {
+            return dpi;
+        };
+        let fit = |available: i32, extent: i32| {
+            (i64::from(available.max(0)) * 96 / i64::from(extent)) as u32
+        };
+        let work_width = work.right - work.left;
+        let work_height = work.bottom - work.top;
+        match self {
+            Self::Cursor(_) => dpi
+                .min(fit(work_width, width))
+                .min(fit(work_height, height))
+                .max(1),
+            Self::Pet(frame) => {
+                // Запас покрывает независимое округление размеров панели и полей.
+                let width = width + 2 * TAIL + 2;
+                let height = height + 2 * TAIL + 2;
+                // Оставляем место даже при переходе ползунка от текущего размера к максимальному.
+                let largest = Size::from_percent(Size::MAX_PERCENT);
+                let mut side_width = (work_width - largest.width()) / 2;
+                let mut side_height = (work_height - largest.height()) / 2;
+                if side_width <= 0 && side_height <= 0 {
+                    let body = frame_bounds(frame);
+                    side_width = (body.left - work.left)
+                        .max(work.right - body.right)
+                        .min(work_width);
+                    side_height = (body.top - work.top)
+                        .max(work.bottom - body.bottom)
+                        .min(work_height);
+                }
+                let beside = fit(side_width, width).min(fit(work_height, height));
+                let vertical = fit(work_width, width).min(fit(side_height, height));
+                dpi.min(beside.max(vertical)).max(1)
+            }
+        }
+    }
+}
+
 /// Владеет открытой панелью и её шрифтами до возвращения на рабочий стол.
 pub(super) struct Panel {
     hwnd: HWND,
     label_font: HFONT,
     button_font: HFONT,
     icon: Option<Icon>,
-    anchor: Point,
+    anchor: Anchor,
+    pages: PageSizes,
+    page: PageSize,
+    dimensions: [i32; 2],
+    placement: Placement,
+    fade_start: Option<Instant>,
 }
 
 impl Panel {
@@ -160,7 +249,31 @@ impl Panel {
         content: Content,
         variant: IconVariant,
     ) -> io::Result<Self> {
+        Self::open_anchored(owner, Anchor::Cursor(cursor), content, variant)
+    }
+
+    /// Открывает действия рядом с питомцем, оставляя его холст свободным.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку, если панель не помещается или Win32 не создаёт её ресурсы.
+    pub(super) fn open_for_pet(
+        owner: HWND,
+        frame: Frame,
+        variant: IconVariant,
+    ) -> io::Result<Self> {
+        Self::open_anchored(owner, Anchor::Pet(frame), Content::Activities, variant)
+    }
+
+    fn open_anchored(
+        owner: HWND,
+        anchor: Anchor,
+        content: Content,
+        variant: IconVariant,
+    ) -> io::Result<Self> {
         prepare_controls(&content)?;
+        let pages = PageSizes::measure()?;
+        let page = pages.page(&content);
         // SAFETY: Инициализация и создание окна выполняются на одном GUI-потоке.
         unsafe {
             let instance = GetModuleHandleW(null());
@@ -173,16 +286,21 @@ impl Panel {
                 ..WNDCLASSW::default()
             };
             if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
-                return Err(last_error("RegisterClassW (settings)"));
+                return Err(last_error(resource!(OP_PANEL_CLASS)));
             }
-            let work_area = work_area(cursor);
-            let dpi = fit_dpi(GetDpiForWindow(owner).max(96), work_area);
-            let [width, height] = content
-                .dimensions()
-                .map(|pixels| design::scale(pixels, dpi));
-            let origin = position(cursor, width, height, work_area);
+            let dpi = anchor.fit_dpi(
+                GetDpiForWindow(owner).max(96),
+                pages.max_dimensions(),
+                anchor.work_area(),
+            );
+            let dimensions = page.dimensions;
+            let placement = anchor
+                .placement(dimensions, dpi)
+                .ok_or_else(|| io::Error::other(resource!(ERROR_PANEL_SPACE)))?;
+            let [width, height] = placement.extent;
+            let origin = placement.origin;
             let hwnd = CreateWindowExW(
-                WS_EX_CONTROLPARENT | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                WS_EX_CONTROLPARENT | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED,
                 CLASS,
                 content.title(),
                 WS_POPUP | WS_CLIPCHILDREN,
@@ -196,19 +314,33 @@ impl Panel {
                 null(),
             );
             if hwnd.is_null() {
-                return Err(last_error("CreateWindowExW (settings)"));
+                return Err(last_error(resource!(OP_PANEL_WINDOW)));
             }
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, dpi as isize);
+            let user_data = if matches!(anchor, Anchor::Pet(_)) {
+                -(dpi as isize)
+            } else {
+                dpi as isize
+            };
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, user_data);
 
-            let panel = Self {
+            let mut panel = Self {
                 hwnd,
                 label_font: design::font(16, dpi, 600),
                 button_font: design::font(14, dpi, 500),
                 icon: Icon::load(variant, design::scale(design::ICON_SIZE, dpi)).ok(),
-                anchor: cursor,
+                anchor,
+                pages,
+                page,
+                dimensions,
+                placement,
+                fade_start: None,
             };
             if panel.label_font.is_null() || panel.button_font.is_null() {
-                return Err(last_error("CreateFontW (settings)"));
+                return Err(last_error(resource!(OP_PANEL_FONT)));
+            }
+            placement.apply_shape(hwnd)?;
+            if SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA) == 0 {
+                return Err(last_error(resource!(OP_LAYER_ALPHA)));
             }
             if let Some(icon) = &panel.icon {
                 SendMessageW(
@@ -218,10 +350,11 @@ impl Panel {
                     icon.handle() as LPARAM,
                 );
             }
-            let focus = content.install(&panel.layout(instance, dpi), variant)?;
-            design::show(hwnd);
+            let focus = content.install(&panel.layout(instance, dpi), page, variant)?;
+            ShowWindow(hwnd, SW_SHOW);
             SetForegroundWindow(hwnd);
             SetFocus(focus);
+            panel.begin_page_fade();
             Ok(panel)
         }
     }
@@ -231,42 +364,172 @@ impl Panel {
     /// # Errors
     ///
     /// Возвращает ошибку, если Win32 не позволяет заменить элементы панели.
-    pub(super) fn replace(&self, content: Content, variant: IconVariant) -> io::Result<()> {
+    pub(super) fn replace(&mut self, content: Content, variant: IconVariant) -> io::Result<()> {
         prepare_controls(&content)?;
+        let dpi = design::panel_dpi(self.hwnd);
+        let page = self.pages.page(&content);
+        let dimensions = page.dimensions;
+        let placement = self
+            .anchor
+            .placement(dimensions, dpi)
+            .ok_or_else(|| io::Error::other(resource!(ERROR_PANEL_PAGE_SPACE)))?;
+        let hwnd = self.hwnd;
+        // SAFETY: Блокируем отрисовку на время замены дочерних окон этого потока.
+        unsafe { SendMessageW(hwnd, WM_SETREDRAW, 0, 0) };
+        let result = self.replace_controls(content, page, placement, variant);
+        // SAFETY: Восстанавливаем отрисовку даже при ошибке замены.
+        unsafe { SendMessageW(hwnd, WM_SETREDRAW, 1, 0) };
+        let focus = result?;
+        self.page = page;
+        self.dimensions = dimensions;
+        // SAFETY: Контролы принадлежат текущему потоку, отрисовка завершится до изменения прозрачности.
+        unsafe {
+            SetFocus(focus);
+            RedrawWindow(
+                hwnd,
+                null(),
+                null_mut(),
+                RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+            );
+        }
+        self.begin_page_fade();
+        Ok(())
+    }
+
+    fn replace_controls(
+        &mut self,
+        content: Content,
+        page: PageSize,
+        placement: Placement,
+        variant: IconVariant,
+    ) -> io::Result<HWND> {
+        self.move_window(placement)?;
         // SAFETY: Окно и его дочерние элементы принадлежат текущему потоку.
         unsafe {
             let hwnd = self.hwnd;
-            let dpi = design::panel_dpi(hwnd);
-            let [width, height] = content
-                .dimensions()
-                .map(|pixels| design::scale(pixels, dpi));
-            let origin = position(self.anchor, width, height, work_area(self.anchor));
             loop {
                 let child = GetWindow(hwnd, GW_CHILD);
                 if child.is_null() {
                     break;
                 }
                 if DestroyWindow(child) == 0 {
-                    return Err(last_error("DestroyWindow (settings control)"));
+                    return Err(last_error(resource!(OP_PANEL_CHILD_DESTROY)));
                 }
             }
-            if SetWindowTextW(hwnd, content.title()) == 0
-                || SetWindowPos(
-                    hwnd,
-                    null_mut(),
-                    origin.x,
-                    origin.y,
-                    width,
-                    height,
-                    SWP_NOACTIVATE | SWP_NOZORDER,
-                ) == 0
-            {
-                return Err(last_error("Обновление панели CargoPets"));
+            if SetWindowTextW(hwnd, content.title()) == 0 {
+                return Err(last_error(resource!(ERROR_PANEL_UPDATE)));
             }
-            let focus = content.install(&self.layout(GetModuleHandleW(null()), dpi), variant)?;
-            SetFocus(focus);
-            RedrawWindow(hwnd, null(), null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN);
+            content.install(
+                &self.layout(GetModuleHandleW(null()), design::panel_dpi(hwnd)),
+                page,
+                variant,
+            )
         }
+    }
+
+    fn begin_page_fade(&mut self) {
+        self.end_page_fade();
+        if design::animations_enabled() {
+            // SAFETY: Таймер и прозрачность относятся к живой панели на этом потоке.
+            unsafe {
+                if SetLayeredWindowAttributes(self.hwnd, 0, PAGE_FADE_START, LWA_ALPHA) != 0
+                    && SetTimer(self.hwnd, PAGE_FADE_TIMER, 15, None) != 0
+                {
+                    self.fade_start = Some(Instant::now());
+                } else {
+                    SetLayeredWindowAttributes(self.hwnd, 0, 255, LWA_ALPHA);
+                }
+            }
+        }
+    }
+
+    /// Обрабатывает кадр короткого перехода между страницами по монотонному времени.
+    pub(super) fn advance_transition(&mut self, message: &MSG, now: Instant) -> bool {
+        if message.hwnd != self.hwnd
+            || message.message != WM_TIMER
+            || message.wParam != PAGE_FADE_TIMER
+        {
+            return false;
+        }
+        if let Some(start) = self.fade_start {
+            let elapsed = now.saturating_duration_since(start);
+            if elapsed < PAGE_FADE_DURATION {
+                let opacity = page_opacity(elapsed);
+                // SAFETY: Панель остаётся живой до обработки текущего сообщения таймера.
+                unsafe { SetLayeredWindowAttributes(self.hwnd, 0, opacity, LWA_ALPHA) };
+            } else {
+                self.end_page_fade();
+            }
+        }
+        true
+    }
+
+    fn end_page_fade(&mut self) {
+        if self.fade_start.take().is_some() {
+            // SAFETY: Дескриптор панели действителен до её DestroyWindow.
+            unsafe {
+                KillTimer(self.hwnd, PAGE_FADE_TIMER);
+                SetLayeredWindowAttributes(self.hwnd, 0, 255, LWA_ALPHA);
+            }
+        }
+    }
+
+    /// Перемещает прикреплённую панель за питомцем, сохраняя активную страницу и фокус.
+    /// Значение `false` означает, что панель больше не помещается рядом с кадром.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку перемещения или изменения области окна Win32.
+    pub(super) fn follow(&mut self, frame: Frame, desktop_changed: bool) -> io::Result<bool> {
+        let Anchor::Pet(previous) = self.anchor else {
+            return Ok(true);
+        };
+        if !desktop_changed
+            && previous.draw_origin() == frame.draw_origin()
+            && previous.size == frame.size
+        {
+            return Ok(true);
+        }
+        let anchor = Anchor::Pet(frame);
+        let Some(placement) = anchor.placement(self.dimensions, design::panel_dpi(self.hwnd))
+        else {
+            return Ok(false);
+        };
+        self.move_window(placement)?;
+        self.anchor = anchor;
+        Ok(true)
+    }
+
+    /// Возвращает текущую область панели для размещения реплики рядом с ней.
+    pub(super) fn placement(&self) -> Placement {
+        self.placement
+    }
+
+    fn move_window(&mut self, placement: Placement) -> io::Result<()> {
+        if placement == self.placement {
+            return Ok(());
+        }
+        let [width, height] = placement.extent;
+        let origin = placement.origin;
+        // SAFETY: hwnd принадлежит текущему потоку, флаги сохраняют фокус и порядок окон.
+        if unsafe {
+            SetWindowPos(
+                self.hwnd,
+                null_mut(),
+                origin.x,
+                origin.y,
+                width,
+                height,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            )
+        } == 0
+        {
+            return Err(last_error(resource!(OP_PANEL_MOVE)));
+        }
+        if !placement.same_shape(self.placement) {
+            placement.apply_shape(self.hwnd)?;
+        }
+        self.placement = placement;
         Ok(())
     }
 
@@ -282,8 +545,8 @@ impl Panel {
         // SAFETY: Кнопка принадлежит панели, строка статическая, новый значок живёт до закрытия панели или замены.
         unsafe {
             let button = GetDlgItem(hwnd, ICON_BUTTON);
-            if SetWindowTextW(button, icon_button_text(variant)) == 0 {
-                return Err(last_error("SetWindowTextW (значок CargoPets)"));
+            if SetWindowTextW(button, wide(icon_button_text(variant)).as_ptr()) == 0 {
+                return Err(last_error(resource!(OP_PANEL_ICON_TEXT)));
             }
             SendMessageW(
                 hwnd,
@@ -305,15 +568,43 @@ impl Panel {
     ///
     /// Возвращает ошибку, если открыта другая страница или Win32 не обновляет подпись.
     pub(super) fn set_activity_status(&mut self, status: &str) -> io::Result<()> {
-        let text: Vec<u16> = status.encode_utf16().chain([0]).collect();
+        let text = wide(status);
+        // SAFETY: Дескриптор действителен, пока панель владеет дочерним контролом.
+        let label = unsafe { GetDlgItem(self.hwnd, ACTIVITY_STATUS) };
+        if label.is_null() {
+            return Err(io::Error::other(resource!(ERROR_ACTIONS_CLOSED)));
+        }
+        let dpi = design::panel_dpi(self.hwnd);
+        let width = design::scale(self.page.status_width(), dpi).max(1);
+        let height = if status.is_empty() {
+            0
+        } else {
+            design::Measure::new()?.wrapped_height(self.label_font, status, width)
+        };
+        let mut dimensions = self.page.dimensions;
+        if height > 0 {
+            dimensions[1] += (height as u32 * 96).div_ceil(dpi) as i32 + 4;
+        }
+        let placement = self
+            .anchor
+            .placement(dimensions, dpi)
+            .ok_or_else(|| io::Error::other(resource!(ERROR_PANEL_PAGE_SPACE)))?;
+        self.move_window(placement)?;
+        self.dimensions = dimensions;
         // SAFETY: Подпись принадлежит панели, строка доступна на протяжении SetWindowTextW.
         unsafe {
-            let label = GetDlgItem(self.hwnd, ACTIVITY_STATUS);
-            if label.is_null() {
-                return Err(io::Error::other("Страница действий питомца не открыта"));
-            }
-            if SetWindowTextW(label, text.as_ptr()) == 0 {
-                return Err(last_error("SetWindowTextW (действие CargoPets)"));
+            if SetWindowPos(
+                label,
+                null_mut(),
+                0,
+                0,
+                width,
+                height,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            ) == 0
+                || SetWindowTextW(label, text.as_ptr()) == 0
+            {
+                return Err(last_error(resource!(OP_PANEL_STATUS_TEXT)));
             }
             NotifyWinEvent(
                 EVENT_OBJECT_NAMECHANGE,
@@ -330,6 +621,7 @@ impl Panel {
             parent: self.hwnd,
             instance,
             dpi,
+            inset: design::panel_inset(self.hwnd, dpi),
             label_font: self.label_font,
             button_font: self.button_font,
         }
@@ -384,6 +676,7 @@ impl Panel {
 
 impl Drop for Panel {
     fn drop(&mut self) {
+        self.end_page_fade();
         // SAFETY: Сначала закрываем окно и дочерние контролы, затем освобождаем принадлежащие панели шрифты.
         unsafe {
             DestroyWindow(self.hwnd);
@@ -405,7 +698,7 @@ fn prepare_controls(content: &Content) -> io::Result<()> {
         };
         // SAFETY: Структура конфигурации действительна до конца вызова на GUI-потоке.
         if unsafe { InitCommonControlsEx(&controls) } == 0 {
-            return Err(last_error("InitCommonControlsEx"));
+            return Err(last_error(resource!(OP_PANEL_CONTROLS)));
         }
     }
     Ok(())
@@ -415,6 +708,7 @@ struct Layout {
     parent: HWND,
     instance: windows_sys::Win32::Foundation::HINSTANCE,
     dpi: u32,
+    inset: i32,
     label_font: HFONT,
     button_font: HFONT,
 }
@@ -423,21 +717,22 @@ impl Layout {
     fn child(
         &self,
         class: PCWSTR,
-        text: PCWSTR,
+        text: &str,
         id: i32,
         style: u32,
         bounds: [i32; 4],
     ) -> io::Result<HWND> {
         let [x, y, width, height] = bounds.map(|value| design::scale(value, self.dpi));
+        let text = wide(text);
         // SAFETY: Родитель жив, строки статические, для дочернего окна hMenu содержит числовой ID.
         let window = unsafe {
             CreateWindowExW(
                 0,
                 class,
-                text,
+                text.as_ptr(),
                 WS_CHILD | WS_VISIBLE | style,
-                x,
-                y,
+                x + self.inset,
+                y + self.inset,
                 width,
                 height,
                 self.parent,
@@ -447,19 +742,19 @@ impl Layout {
             )
         };
         if window.is_null() {
-            return Err(last_error("CreateWindowExW (settings control)"));
+            return Err(last_error(resource!(OP_PANEL_CHILD_CREATE)));
         }
         Ok(window)
     }
 
-    fn label(&self, text: PCWSTR, id: i32, style: u32, bounds: [i32; 4]) -> io::Result<HWND> {
+    fn label(&self, text: &str, id: i32, style: u32, bounds: [i32; 4]) -> io::Result<HWND> {
         let label = self.child(w!("STATIC"), text, id, style, bounds)?;
         // SAFETY: Шрифт и дочерний HWND принадлежат открываемой панели.
         unsafe { SendMessageW(label, WM_SETFONT, self.label_font as WPARAM, 0) };
         Ok(label)
     }
 
-    fn button(&self, text: PCWSTR, id: i32, style: u32, bounds: [i32; 4]) -> io::Result<HWND> {
+    fn button(&self, text: &str, id: i32, style: u32, bounds: [i32; 4]) -> io::Result<HWND> {
         let button = self.child(
             w!("BUTTON"),
             text,
@@ -473,35 +768,6 @@ impl Layout {
     }
 }
 
-fn work_area(cursor: Point) -> Option<RECT> {
-    let mut info = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..MONITORINFO::default()
-    };
-    // SAFETY: Монитор выбирается по переданному POINT, info доступен для записи.
-    let exists = unsafe {
-        let monitor = MonitorFromPoint(
-            POINT {
-                x: cursor.x,
-                y: cursor.y,
-            },
-            MONITOR_DEFAULTTONEAREST,
-        );
-        GetMonitorInfoW(monitor, &mut info) != 0
-    };
-    exists.then_some(info.rcWork)
-}
-
-fn fit_dpi(dpi: u32, area: Option<RECT>) -> u32 {
-    let Some(area) = area else {
-        return dpi;
-    };
-    let [width, height] = Content::MAX_DIMENSIONS;
-    let fit = |available: i32, extent: i64| (i64::from(available) * 96 / extent).max(1) as u32;
-    dpi.min(fit(area.right - area.left, i64::from(width)))
-        .min(fit(area.bottom - area.top, i64::from(height)))
-}
-
 fn position(cursor: Point, width: i32, height: i32, area: Option<RECT>) -> Point {
     let Some(area) = area else {
         return cursor;
@@ -513,16 +779,22 @@ fn position(cursor: Point, width: i32, height: i32, area: Option<RECT>) -> Point
 }
 
 fn set_value(window: HWND, percent: u32) {
-    let text: Vec<u16> = format!("{percent}%").encode_utf16().chain([0]).collect();
+    let text = wide(&format!(resource!(SIZE_VALUE), percent = percent));
     // SAFETY: GetDlgItem получает живого родителя, строка действует до конца SetWindowTextW.
     unsafe { SetWindowTextW(GetDlgItem(window, VALUE), text.as_ptr()) };
 }
 
-fn icon_button_text(variant: IconVariant) -> PCWSTR {
+fn icon_button_text(variant: IconVariant) -> &'static str {
     match variant {
-        IconVariant::Amber => w!("Значок · янтарный"),
-        IconVariant::Purple => w!("Значок · фиолетовый"),
+        IconVariant::Amber => resource!(ICON_AMBER),
+        IconVariant::Purple => resource!(ICON_PURPLE),
     }
+}
+
+fn page_opacity(elapsed: Duration) -> u8 {
+    let progress = elapsed.min(PAGE_FADE_DURATION).as_millis();
+    let range = u128::from(u8::MAX - PAGE_FADE_START);
+    PAGE_FADE_START + (range * progress / PAGE_FADE_DURATION.as_millis()) as u8
 }
 
 fn post(window: HWND, event: usize) {
@@ -642,8 +914,8 @@ mod tests {
     use windows_sys::Win32::UI::{
         Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, VK_SPACE, VK_TAB},
         WindowsAndMessaging::{
-            BM_CLICK, FindWindowExW, GetWindowRect, GetWindowTextW, PM_REMOVE, PeekMessageW,
-            WM_GETICON, WM_KEYUP,
+            BM_CLICK, FindWindowExW, GetLayeredWindowAttributes, GetWindowRect, GetWindowTextW,
+            IsWindowVisible, PM_REMOVE, PeekMessageW, WM_GETICON, WM_KEYUP,
         },
     };
 
@@ -690,7 +962,12 @@ mod tests {
 
         // SAFETY: Все окна и сообщения принадлежат текущему потоку.
         unsafe {
-            let activities = FindWindowExW(panel.hwnd, null_mut(), w!("BUTTON"), w!("Действия"));
+            let activities = FindWindowExW(
+                panel.hwnd,
+                null_mut(),
+                w!("BUTTON"),
+                resource!(wide NAV_ACTIVITIES),
+            );
             assert!(
                 !activities.is_null(),
                 "settings must expose the activities button"
@@ -728,7 +1005,7 @@ mod tests {
     #[test]
     fn activities_controls_route_each_command_and_return_to_settings() {
         let owner = test_owner();
-        let panel = Panel::open(
+        let mut panel = Panel::open(
             owner.0,
             Point::new(0, 0),
             test_settings(),
@@ -741,7 +1018,7 @@ mod tests {
         // SAFETY: Элементы, очередь и активное окно принадлежат текущему потоку.
         unsafe {
             assert_eq!(GetActiveWindow(), panel.hwnd);
-            let feed = FindWindowExW(panel.hwnd, null_mut(), w!("BUTTON"), w!("Покормить"));
+            let feed = FindWindowExW(panel.hwnd, null_mut(), w!("BUTTON"), resource!(wide FEED));
             assert!(!feed.is_null());
             assert_eq!(GetFocus(), feed);
             assert!(panel.handle_navigation(&MSG {
@@ -750,10 +1027,10 @@ mod tests {
                 wParam: VK_TAB as WPARAM,
                 ..MSG::default()
             }));
-            let drink = FindWindowExW(panel.hwnd, null_mut(), w!("BUTTON"), w!("Дать воды"));
-            assert_eq!(GetFocus(), drink);
-            SendMessageW(drink, WM_KEYDOWN, VK_SPACE as WPARAM, 0);
-            SendMessageW(drink, WM_KEYUP, VK_SPACE as WPARAM, 0);
+            let sleep = FindWindowExW(panel.hwnd, null_mut(), w!("BUTTON"), resource!(wide SLEEP));
+            assert_eq!(GetFocus(), sleep);
+            SendMessageW(sleep, WM_KEYDOWN, VK_SPACE as WPARAM, 0);
+            SendMessageW(sleep, WM_KEYUP, VK_SPACE as WPARAM, 0);
             let mut queued = MSG::default();
             assert_ne!(
                 PeekMessageW(&mut queued, owner.0, MESSAGE, MESSAGE, PM_REMOVE),
@@ -761,16 +1038,15 @@ mod tests {
             );
             assert!(matches!(
                 panel.event(&queued),
-                Some(Event::Activity(ActivityCommand::Drink))
+                Some(Event::Activity(ActivityCommand::Sleep))
             ));
 
             for (title, expected) in [
-                (w!("Покормить"), ActivityCommand::Feed),
-                (w!("Дать воды"), ActivityCommand::Drink),
-                (w!("Уложить спать"), ActivityCommand::Sleep),
-                (w!("Прыжок между окнами"), ActivityCommand::WindowJump),
-                (w!("Самолётик"), ActivityCommand::PaperPlane),
-                (w!("Спрятанный лист"), ActivityCommand::HiddenLeaf),
+                (resource!(wide FEED), ActivityCommand::Feed),
+                (resource!(wide SLEEP), ActivityCommand::Sleep),
+                (resource!(wide WINDOW_JUMP), ActivityCommand::WindowJump),
+                (resource!(wide PAPER_PLANE), ActivityCommand::PaperPlane),
+                (resource!(wide HIDDEN_LEAF), ActivityCommand::HiddenLeaf),
             ] {
                 let button = FindWindowExW(panel.hwnd, null_mut(), w!("BUTTON"), title);
                 assert!(!button.is_null());
@@ -784,7 +1060,12 @@ mod tests {
                 );
             }
 
-            let back = FindWindowExW(panel.hwnd, null_mut(), w!("BUTTON"), w!("Настройки"));
+            let back = FindWindowExW(
+                panel.hwnd,
+                null_mut(),
+                w!("BUTTON"),
+                resource!(wide NAV_SETTINGS),
+            );
             assert!(!back.is_null());
             SendMessageW(back, BM_CLICK, 0, 0);
             assert_ne!(
@@ -808,17 +1089,8 @@ mod tests {
     #[test]
     fn replacing_tray_with_activities_fits_the_work_area() {
         let owner = test_owner();
-        let mut monitor = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..MONITORINFO::default()
-        };
-        // SAFETY: Буфер мониторных данных доступен для записи.
-        unsafe {
-            let primary = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTONEAREST);
-            assert_ne!(GetMonitorInfoW(primary, &mut monitor), 0);
-        }
-        let area = monitor.rcWork;
-        let panel = Panel::open(
+        let area = work_area(Point::new(0, 0)).unwrap();
+        let mut panel = Panel::open(
             owner.0,
             Point::new(area.right - 1, area.bottom - 1),
             Content::Tray { visible: true },
@@ -835,6 +1107,183 @@ mod tests {
             assert!(bounds.left >= area.left && bounds.top >= area.top);
             assert!(bounds.right <= area.right && bounds.bottom <= area.bottom);
         }
+    }
+
+    #[test]
+    fn the_action_panel_fits_each_line_of_a_localized_command() {
+        let owner = test_owner();
+        let panel = Panel::open(
+            owner.0,
+            Point::new(0, 0),
+            Content::Activities,
+            IconVariant::Amber,
+        )
+        .unwrap();
+        let mut button_bounds = RECT::default();
+        let mut next_bounds = RECT::default();
+        // SAFETY: Дочерние окна принадлежат панели, RECT доступны для записи.
+        unsafe {
+            let button = FindWindowExW(panel.hwnd, null_mut(), w!("BUTTON"), resource!(wide FEED));
+            let next = FindWindowExW(panel.hwnd, null_mut(), w!("BUTTON"), resource!(wide SLEEP));
+            assert_ne!(GetWindowRect(button, &mut button_bounds), 0);
+            assert_ne!(GetWindowRect(next, &mut next_bounds), 0);
+        }
+        // Строки, явно заданные переводчиком, должны помещаться каждая на своей высоте.
+        let lines = resource!(FEED).lines().count() as i32;
+        let line_floor = design::scale(14, design::panel_dpi(panel.hwnd));
+        assert!(button_bounds.bottom - button_bounds.top >= lines * line_floor);
+        assert!(next_bounds.top > button_bounds.bottom);
+    }
+
+    #[test]
+    fn a_page_fades_toward_full_opacity_and_stays_opaque_after_the_transition() {
+        let initial = page_opacity(Duration::ZERO);
+        let middle = page_opacity(Duration::from_millis(60));
+        assert!(initial < middle && middle < u8::MAX);
+        assert_eq!(page_opacity(Duration::from_millis(120)), u8::MAX);
+        assert_eq!(page_opacity(Duration::from_secs(1)), u8::MAX);
+    }
+
+    #[test]
+    fn a_finished_page_transition_keeps_the_same_active_window_and_readable_controls() {
+        let owner = test_owner();
+        let mut panel = Panel::open(
+            owner.0,
+            Point::new(0, 0),
+            Content::Activities,
+            IconVariant::Amber,
+        )
+        .unwrap();
+        let window = panel.hwnd;
+        let opacity = || {
+            let mut alpha = 0;
+            // SAFETY: Дескриптор остаётся живым, переменная альфа доступна для записи.
+            assert_ne!(
+                unsafe { GetLayeredWindowAttributes(window, null_mut(), &mut alpha, null_mut()) },
+                0
+            );
+            alpha
+        };
+        let timer = MSG {
+            hwnd: window,
+            message: WM_TIMER,
+            wParam: PAGE_FADE_TIMER,
+            ..MSG::default()
+        };
+        assert!(panel.advance_transition(&timer, Instant::now() + Duration::from_secs(1)));
+        assert_eq!(opacity(), u8::MAX);
+        panel.replace(test_settings(), IconVariant::Amber).unwrap();
+        if design::animations_enabled() {
+            assert!(opacity() < u8::MAX);
+        }
+        assert!(panel.advance_transition(&timer, Instant::now() + Duration::from_secs(1)));
+        assert_eq!(opacity(), u8::MAX);
+        // SAFETY: Панель и ползунок принадлежат текущему потоку.
+        unsafe {
+            assert_ne!(IsWindowVisible(window), 0);
+            assert_eq!(GetActiveWindow(), window);
+            assert_eq!(GetFocus(), GetDlgItem(window, SLIDER));
+        }
+    }
+
+    #[test]
+    fn the_attached_panel_has_room_after_scaling_up_on_a_small_monitor() {
+        let area = RECT {
+            left: 0,
+            top: 0,
+            right: 640,
+            bottom: 480,
+        };
+        let normal = Frame {
+            origin: Point::new(252, 316),
+            pose: crate::pet::Pose::Idle,
+            size: Size::NORMAL,
+            mirrored: false,
+        };
+        let large = Frame {
+            origin: Point::new(184, 160),
+            size: Size::from_percent(200),
+            ..normal
+        };
+        let pages = PageSizes::measure().unwrap();
+        let dpi = Anchor::Pet(normal).fit_dpi(96, pages.max_dimensions(), Some(area));
+        let inset = design::scale(TAIL, dpi).max(1);
+        let dimensions = pages.page(&test_settings()).dimensions;
+        let extent = dimensions.map(|value| design::scale(value, dpi) + 2 * inset);
+        let body = frame_bounds(large);
+        let side = Placement::adjacent(body, area, extent, inset, Preference::Beside, None)
+            .expect("the settings can stay open when the giraffe reaches 200%");
+        assert!(side.origin.x >= area.left && side.origin.x + extent[0] <= area.right);
+        assert!(side.origin.y >= area.top && side.origin.y + extent[1] <= area.bottom);
+    }
+
+    #[test]
+    fn an_action_status_expands_the_panel_and_clearing_it_recovers_the_space() {
+        let owner = test_owner();
+        let mut panel = Panel::open(
+            owner.0,
+            Point::new(0, 0),
+            Content::Activities,
+            IconVariant::Amber,
+        )
+        .unwrap();
+        let client_height = || {
+            let mut bounds = RECT::default();
+            // SAFETY: Окно принадлежит текущему потоку, RECT доступен для записи.
+            assert_ne!(unsafe { GetWindowRect(GetActiveWindow(), &mut bounds) }, 0);
+            bounds.bottom - bounds.top
+        };
+        let compact = client_height();
+        panel
+            .set_activity_status(resource!(JUMP_UNAVAILABLE))
+            .unwrap();
+        assert!(
+            client_height() > compact,
+            "сообщение должно получить место под кнопками"
+        );
+        panel.set_activity_status("").unwrap();
+        assert_eq!(client_height(), compact);
+    }
+
+    #[test]
+    fn the_settings_back_action_is_in_the_header_above_the_size_control() {
+        let owner = test_owner();
+        let panel = Panel::open(
+            owner.0,
+            Point::new(0, 0),
+            test_settings(),
+            IconVariant::Amber,
+        )
+        .unwrap();
+        let mut back_bounds = RECT::default();
+        let mut value_bounds = RECT::default();
+        let mut slider_bounds = RECT::default();
+        // SAFETY: Оба дочерних окна принадлежат панели, RECT доступны для записи.
+        unsafe {
+            assert_ne!(
+                GetWindowRect(GetDlgItem(panel.hwnd, ACTIVITIES_BUTTON), &mut back_bounds),
+                0
+            );
+            assert_ne!(
+                GetWindowRect(GetDlgItem(panel.hwnd, SLIDER), &mut slider_bounds),
+                0
+            );
+            assert_ne!(
+                GetWindowRect(GetDlgItem(panel.hwnd, VALUE), &mut value_bounds),
+                0
+            );
+        }
+        assert!(
+            back_bounds.bottom <= slider_bounds.top,
+            "переход назад должен быть в шапке"
+        );
+        let dpi = design::panel_dpi(panel.hwnd);
+        let back_lines = resource!(NAV_ACTIVITIES).lines().count() as i32;
+        let value_lines = format!(resource!(SIZE_VALUE), percent = Size::NORMAL.percent())
+            .lines()
+            .count() as i32;
+        assert!(back_bounds.bottom - back_bounds.top >= design::scale(14, dpi) * back_lines);
+        assert!(value_bounds.bottom - value_bounds.top >= design::scale(16, dpi) * value_lines);
     }
 
     #[test]
@@ -912,7 +1361,7 @@ mod tests {
             let length = GetWindowTextW(button, label.as_mut_ptr(), label.len() as i32);
             assert_eq!(
                 String::from_utf16_lossy(&label[..length as usize]),
-                "Значок · фиолетовый"
+                resource!(ICON_PURPLE)
             );
 
             SendMessageW(button, BM_CLICK, 0, 0);

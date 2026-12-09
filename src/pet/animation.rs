@@ -21,11 +21,6 @@ impl Landmark {
         }
     }
 
-    /// Возвращает координаты в нормализованном холсте при масштабе 100%.
-    pub(super) const fn point(self) -> Point {
-        self.point
-    }
-
     /// Возвращает экранное смещение от привязки с учётом ориентации и масштаба.
     pub(super) const fn offset(self, size: Size, mirrored: bool) -> Point {
         let (x, anchor_x) = if mirrored {

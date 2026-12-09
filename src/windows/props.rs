@@ -9,8 +9,8 @@ use windows_sys::{
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, MA_NOACTIVATE,
-            PA_NOACTIVATE, PostMessageW, RegisterClassW,
-            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
+            PA_NOACTIVATE, PostMessageW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE,
+            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
             SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CANCELMODE, WM_CLOSE, WM_MOUSEACTIVATE,
             WM_POINTERACTIVATE, WM_POINTERCAPTURECHANGED, WNDCLASSW, WS_EX_LAYERED,
             WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -18,6 +18,8 @@ use windows_sys::{
     },
     w,
 };
+
+use crate::text::resource;
 
 use crate::pet::{Prop, Props};
 
@@ -44,7 +46,7 @@ impl Layers {
                 ..WNDCLASSW::default()
             };
             if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
-                return Err(last_error("RegisterClassW (реквизит)"));
+                return Err(last_error(resource!(OP_PROP_CLASS)));
             }
         }
         Ok(Self {
@@ -111,7 +113,7 @@ impl Layer {
             )
         };
         if hwnd.is_null() {
-            return Err(last_error("CreateWindowExW (реквизит)"));
+            return Err(last_error(resource!(OP_PROP_WINDOW)));
         }
         Ok(Self {
             hwnd,
@@ -138,7 +140,7 @@ impl Layer {
                         SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
                     ) == 0
                 {
-                    return Err(last_error("Стиль окна реквизита"));
+                    return Err(last_error(resource!(OP_PROP_STYLE)));
                 }
             }
             self.interactive = prop.interactive;

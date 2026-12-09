@@ -24,7 +24,7 @@
       "translucent": "Есть прозрачное поле и различимые пиксели с промежуточной альфой. Непрозрачное ядро необязательно."
     },
     "frame_review": "Проверяйте каждую фазу по pose и review, по контактному листу на светлом и тёмном фоне и вместе с соседними фазами. Для циклов обязателен просмотр стыка. Сравнивайте масштаб и узнаваемые детали с одним утверждённым образом.",
-    "interaction": "Декоративный реквизит пропускает указатель. Лист принимает перетаскивание, пока питомец ищет маршрут или ждёт помощи.",
+    "interaction": "Декоративный реквизит пропускает указатель. Лист принимает перетаскивание на опоре, пока питомец ищет маршрут или ждёт помощи.",
     "frame_landmarks": "landmarks_px фиксирует критические местные точки кадра, например nose, mouth, chin и leaf_tip_near. Координаты отсчитываются от левого верхнего угла исходного PNG. Для PNG в source_mirrors генератор отражает точки вокруг опоры по правилу x = 2 × anchor_x − x вместе с исходным изображением. При показе в обратную сторону нормализованная точка отражается по правилу x = width_px − 1 − x. attachment_px задаёт положение якоря реквизита в нормализованном холсте тела, без движения лап."
   },
   "authoring": {
@@ -167,18 +167,6 @@
       ]
     },
     {
-      "number": 7,
-      "id": "drink",
-      "name": "Питьё из миски",
-      "trigger": "Команда «Напоить».",
-      "observable": "Миска сохраняет положение, рябь синхронна глотку, капля отделяется от подбородка при подъёме.",
-      "clips": [
-        "drink",
-        "bowl_fx",
-        "water_drop_fx"
-      ]
-    },
-    {
       "number": 8,
       "id": "restore_stretch",
       "name": "Потягивание при возврате",
@@ -273,7 +261,7 @@
       "id": "hidden_leaf",
       "name": "Поиск листика",
       "trigger": "Команда «Спрятанный лист» в меню действий.",
-      "observable": "Лист появляется в доступном месте. Питомец сам идёт и прыгает к нему, затем съедает лист. Если путь пропал, питомец грустит и ждёт изменений опоры или положения листа.",
+      "observable": "Лист появляется в доступном месте. После отпускания лист плавно падает до ближайшей опоры под ним. Питомец сам идёт и прыгает к нему, затем съедает лист. Если путь пропал, питомец грустит и ждёт изменений опоры или положения листа.",
       "clips": [
         "ledge_walk",
         "ledge_stop",
@@ -362,26 +350,6 @@
       ],
       "alpha_profile": "solid_core",
       "giraffe_source": "assets/cat/takeoff.png"
-    },
-    "bowl_fx/ripple": {
-      "output": "prop/bowl_fx/ripple.png",
-      "width_px": 64,
-      "height_px": 32,
-      "anchor_px": [
-        32,
-        28
-      ],
-      "alpha_profile": "solid_core"
-    },
-    "bowl_fx/still": {
-      "output": "prop/bowl_fx/still.png",
-      "width_px": 64,
-      "height_px": 32,
-      "anchor_px": [
-        32,
-        28
-      ],
-      "alpha_profile": "solid_core"
     },
     "branch_fx/bare": {
       "output": "prop/branch_fx/bare.png",
@@ -595,66 +563,6 @@
     },
     "drag_up/reach": {
       "output": "body/drag_up/reach.png",
-      "width_px": 144,
-      "height_px": 160,
-      "anchor_px": [
-        68,
-        156
-      ],
-      "alpha_profile": "solid_core"
-    },
-    "drink/brace": {
-      "output": "body/drink/brace.png",
-      "width_px": 144,
-      "height_px": 160,
-      "anchor_px": [
-        68,
-        156
-      ],
-      "alpha_profile": "solid_core"
-    },
-    "drink/lift": {
-      "output": "body/drink/lift.png",
-      "width_px": 144,
-      "height_px": 160,
-      "anchor_px": [
-        68,
-        156
-      ],
-      "alpha_profile": "solid_core"
-    },
-    "drink/lower": {
-      "output": "body/drink/lower.png",
-      "width_px": 144,
-      "height_px": 160,
-      "anchor_px": [
-        68,
-        156
-      ],
-      "alpha_profile": "solid_core"
-    },
-    "drink/recover": {
-      "output": "body/drink/recover.png",
-      "width_px": 144,
-      "height_px": 160,
-      "anchor_px": [
-        68,
-        156
-      ],
-      "alpha_profile": "solid_core"
-    },
-    "drink/sip": {
-      "output": "body/drink/sip.png",
-      "width_px": 144,
-      "height_px": 160,
-      "anchor_px": [
-        68,
-        156
-      ],
-      "alpha_profile": "solid_core"
-    },
-    "drink/sip_pause": {
-      "output": "body/drink/sip_pause.png",
       "width_px": 144,
       "height_px": 160,
       "anchor_px": [
@@ -1353,36 +1261,6 @@
       ],
       "alpha_profile": "solid_core"
     },
-    "water_drop_fx/fall": {
-      "output": "prop/water_drop_fx/fall.png",
-      "width_px": 32,
-      "height_px": 32,
-      "anchor_px": [
-        16,
-        16
-      ],
-      "alpha_profile": "translucent"
-    },
-    "water_drop_fx/release": {
-      "output": "prop/water_drop_fx/release.png",
-      "width_px": 32,
-      "height_px": 32,
-      "anchor_px": [
-        16,
-        16
-      ],
-      "alpha_profile": "translucent"
-    },
-    "water_drop_fx/splash": {
-      "output": "prop/water_drop_fx/splash.png",
-      "width_px": 32,
-      "height_px": 32,
-      "anchor_px": [
-        16,
-        16
-      ],
-      "alpha_profile": "translucent"
-    },
     "window_ride/balance": {
       "output": "body/window_ride/balance.png",
       "width_px": 144,
@@ -2055,85 +1933,6 @@
         }
       ]
     },
-    "drink": {
-      "track": "body",
-      "activities": [
-        7
-      ],
-      "playback": "once",
-      "facing": "mirror_right",
-      "description": "Пьёт из миски",
-      "frames": [
-        {
-          "phase": "brace",
-          "asset": "drink/brace",
-          "duration_ms": 228,
-          "grounding": "grounded",
-          "pose": "Расставляет передние ноги и замечает воду.",
-          "review": "Силуэт ног очевидно шире исходного."
-        },
-        {
-          "phase": "lower",
-          "asset": "drink/lower",
-          "duration_ms": 280,
-          "grounding": "grounded",
-          "pose": "Опускает шею к миске.",
-          "review": "Морда опускается к зарегистрированной поверхности воды."
-        },
-        {
-          "phase": "sip",
-          "asset": "drink/sip",
-          "duration_ms": 234,
-          "grounding": "grounded",
-          "pose": "Касается поверхности воды мордой.",
-          "review": "Рябь начинается в точке контакта.",
-          "visual_event": "sip",
-          "landmarks_px": {
-            "mouth": [
-              100,
-              140
-            ]
-          }
-        },
-        {
-          "phase": "sip_pause",
-          "asset": "drink/sip_pause",
-          "duration_ms": 182,
-          "grounding": "grounded",
-          "pose": "Приподнимает морду на несколько пикселей над водой.",
-          "review": "Миска и положение ног стабильны.",
-          "landmarks_px": {
-            "mouth": [
-              100,
-              135
-            ]
-          }
-        },
-        {
-          "phase": "lift",
-          "asset": "drink/lift",
-          "duration_ms": 241,
-          "grounding": "grounded",
-          "pose": "Поднимает голову, с подбородка отделяется капля.",
-          "review": "У капли отдельный слой.",
-          "visual_event": "emit_drop",
-          "landmarks_px": {
-            "chin": [
-              98,
-              112
-            ]
-          }
-        },
-        {
-          "phase": "recover",
-          "asset": "drink/recover",
-          "duration_ms": 208,
-          "grounding": "grounded",
-          "pose": "Ставит ноги в обычное положение.",
-          "review": "На выходе миска и капля исчезают."
-        }
-      ]
-    },
     "restore_stretch": {
       "track": "body",
       "activities": [
@@ -2784,101 +2583,6 @@
       "attachment_px": [
         89,
         116
-      ]
-    },
-    "bowl_fx": {
-      "track": "prop",
-      "activities": [
-        7
-      ],
-      "playback": "event",
-      "facing": "front",
-      "description": "Миска и поверхность воды",
-      "frames": [
-        {
-          "phase": "still",
-          "asset": "bowl_fx/still",
-          "duration_ms": 0,
-          "grounding": "overlay",
-          "pose": "Низкая миска с голубой поверхностью воды.",
-          "review": "Край миски и центр поверхности строго зарегистрированы.",
-          "visual_event": "start",
-          "landmarks_px": {
-            "water_surface": [
-              32,
-              12
-            ]
-          }
-        },
-        {
-          "phase": "ripple",
-          "asset": "bowl_fx/ripple",
-          "duration_ms": 0,
-          "grounding": "overlay",
-          "pose": "Та же миска, одно маленькое кольцо на воде.",
-          "review": "Рябь не сдвигает миску.",
-          "visual_event": "sip",
-          "landmarks_px": {
-            "water_surface": [
-              32,
-              12
-            ]
-          }
-        },
-        {
-          "phase": "calm",
-          "asset": "bowl_fx/still",
-          "duration_ms": 0,
-          "grounding": "overlay",
-          "pose": "Спокойная вода после глотка.",
-          "review": "Допустимо повторное использование начального PNG.",
-          "visual_event": "emit_drop",
-          "landmarks_px": {
-            "water_surface": [
-              32,
-              12
-            ]
-          }
-        }
-      ],
-      "attachment_px": [
-        100,
-        156
-      ]
-    },
-    "water_drop_fx": {
-      "track": "prop",
-      "activities": [
-        7
-      ],
-      "playback": "once",
-      "facing": "front",
-      "description": "Отдельная капля после глотка",
-      "frames": [
-        {
-          "phase": "release",
-          "asset": "water_drop_fx/release",
-          "duration_ms": 130,
-          "grounding": "overlay",
-          "pose": "Небольшая капля под подбородком.",
-          "review": "Силуэт читается по краям, фон прозрачный."
-        },
-        {
-          "phase": "fall",
-          "asset": "water_drop_fx/fall",
-          "duration_ms": 143,
-          "grounding": "overlay",
-          "pose": "Вытянутая капля при падении.",
-          "review": "Траекторию задаёт модель, центр остаётся зарегистрирован."
-        },
-        {
-          "phase": "splash",
-          "asset": "water_drop_fx/splash",
-          "duration_ms": 130,
-          "grounding": "overlay",
-          "pose": "Маленький разлёт воды у миски.",
-          "review": "Нет посторонних пятен за пределами капли."
-        }
       ]
     },
     "plane_fx": {

@@ -9,6 +9,8 @@ use windows_sys::Win32::UI::{
     WindowsAndMessaging::{MSG, PT_MOUSE, WM_POINTERLEAVE, WM_POINTERUPDATE},
 };
 
+use crate::text::resource;
+
 use crate::pet::{Action, Point};
 
 use super::last_error;
@@ -17,15 +19,15 @@ use super::last_error;
 pub(super) enum Input {
     /// Действие, изменяющее состояние модели питомца.
     Pet(Action),
-    /// Запрос контекстного меню в заданной экранной точке.
-    Menu(Point),
+    /// Запрос контекстного меню, прикреплённого к питомцу.
+    Menu,
 }
 
 /// Включает сообщения указателя для мыши перед созданием окна.
 pub(super) fn enable() -> io::Result<()> {
     // SAFETY: Настройка выполняется один раз, до обработки ввода Win32.
     if unsafe { EnableMouseInPointer(1) } == 0 {
-        return Err(last_error("EnableMouseInPointer"));
+        return Err(last_error(resource!(OP_MOUSE_POINTER)));
     }
     Ok(())
 }
@@ -52,7 +54,7 @@ pub(super) fn action(message: &MSG) -> Option<Input> {
     match info.ButtonChangeType {
         POINTER_CHANGE_FIRSTBUTTON_DOWN => Some(Input::Pet(Action::Press(cursor))),
         POINTER_CHANGE_FIRSTBUTTON_UP => Some(Input::Pet(Action::Release(cursor))),
-        POINTER_CHANGE_SECONDBUTTON_UP => Some(Input::Menu(cursor)),
+        POINTER_CHANGE_SECONDBUTTON_UP => Some(Input::Menu),
         _ if message.message == WM_POINTERUPDATE
             && info.pointerFlags & POINTER_FLAG_FIRSTBUTTON != 0 =>
         {

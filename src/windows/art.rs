@@ -1,18 +1,21 @@
 use std::{
+    cell::OnceCell,
     collections::VecDeque,
     io::{self, Cursor},
     ptr::{NonNull, null_mut},
 };
 
 use windows_sys::Win32::{
-    Foundation::{HWND, POINT, SIZE},
+    Foundation::{HWND, POINT, RECT, SIZE},
     Graphics::Gdi::{
-        AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
+        AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
         CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, HBITMAP, HDC,
         HGDIOBJ, SelectObject,
     },
     UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow},
 };
+
+use crate::text::resource;
 
 use crate::pet::{Frame, Point, Pose, Prop, Size};
 
@@ -26,13 +29,41 @@ const CACHE_CAPACITY: usize = 12;
 
 include!("animation_catalog.rs");
 
+struct Sprite {
+    pixels: Box<[u8]>,
+    bounds: OnceCell<[usize; 4]>,
+}
+
+impl Sprite {
+    fn visible_bounds(&self, width: usize, height: usize) -> [usize; 4] {
+        *self.bounds.get_or_init(|| {
+            let [mut left, mut top, mut right, mut bottom] = [width, height, 0, 0];
+            for (y, row) in self.pixels.chunks_exact(width * 4).enumerate() {
+                for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
+                    if pixel[3] != 0 {
+                        left = left.min(x);
+                        top = top.min(y);
+                        right = right.max(x + 1);
+                        bottom = bottom.max(y + 1);
+                    }
+                }
+            }
+            if left < right && top < bottom {
+                [left, top, right, bottom]
+            } else {
+                [0, 0, width, height]
+            }
+        })
+    }
+}
+
 #[derive(Default)]
 struct SpriteCache {
-    entries: VecDeque<(Pose, Box<[u8]>)>,
+    entries: VecDeque<(Pose, Sprite)>,
 }
 
 impl SpriteCache {
-    fn get(&mut self, pose: Pose) -> io::Result<&[u8]> {
+    fn get(&mut self, pose: Pose) -> io::Result<&Sprite> {
         if let Some(position) = self.entries.iter().position(|(key, _)| *key == pose) {
             return Ok(&self.entries[position].1);
         }
@@ -40,7 +71,11 @@ impl SpriteCache {
         let index = pose.asset_index();
         let canvas = ASSET_CANVASES[index];
         let mut pixels = decode(ASSET_SOURCES[index], canvas).map_err(|error| {
-            io::Error::other(format!("Не удалось прочитать кадр {pose:?}: {error}"))
+            io::Error::other(format!(
+                resource!(ERROR_FRAME_DECODE),
+                pose = pose,
+                error = error
+            ))
         })?;
         if MIRROR_SOURCE.contains(&pose) {
             orient_source(&mut pixels, canvas);
@@ -48,7 +83,11 @@ impl SpriteCache {
         if self.entries.len() == CACHE_CAPACITY {
             self.entries.pop_front();
         }
-        Ok(&self.entries.push_back_mut((pose, pixels)).1)
+        let sprite = Sprite {
+            pixels,
+            bounds: OnceCell::new(),
+        };
+        Ok(&self.entries.push_back_mut((pose, sprite)).1)
     }
 }
 
@@ -79,7 +118,7 @@ impl Surface {
         // SAFETY: Нулевой HDC выбирает совместимый с экраном контекст.
         let dc = unsafe { CreateCompatibleDC(null_mut()) };
         if dc.is_null() {
-            return Err(last_error("CreateCompatibleDC"));
+            return Err(last_error(resource!(OP_DRAW_CONTEXT)));
         }
 
         let mut bits = null_mut();
@@ -87,7 +126,7 @@ impl Surface {
         let bitmap =
             unsafe { CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0) };
         let Some(bits) = NonNull::new(bits.cast()).filter(|_| !bitmap.is_null()) else {
-            let error = last_error("CreateDIBSection");
+            let error = last_error(resource!(OP_DRAW_BITMAP));
             // SAFETY: Контекст и возможный битмап созданы текущим вызовом и ещё не связаны.
             unsafe {
                 if !bitmap.is_null() {
@@ -100,7 +139,7 @@ impl Surface {
         // SAFETY: Оба дескриптора действительны, битмап ещё не выбран в другом DC.
         let previous = unsafe { SelectObject(dc, bitmap) };
         if previous.is_null() {
-            let error = last_error("SelectObject");
+            let error = last_error(resource!(OP_DRAW_SELECT));
             // SAFETY: После неудачного SelectObject можно освободить оба дескриптора.
             unsafe {
                 DeleteObject(bitmap);
@@ -128,6 +167,31 @@ impl Surface {
         )
     }
 
+    /// Возвращает экранные границы видимых пикселей тела с учётом масштаба и отражения.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку, если кадр невозможно декодировать.
+    pub(super) fn visible_bounds(&mut self, frame: Frame) -> io::Result<RECT> {
+        let [width, height, _, _] = ASSET_CANVASES[frame.pose.asset_index()];
+        let (width, height) = (width as usize, height as usize);
+        let [mut left, top, mut right, bottom] =
+            self.cache.get(frame.pose)?.visible_bounds(width, height);
+        if frame.mirrored {
+            (left, right) = (width - right, width - left);
+        }
+        let origin = frame.draw_origin();
+        // Первая целевая координата, которая выбирает соответствующий исходный пиксель.
+        let scale_edge =
+            |edge: usize, target: i32, source| (edge * target as usize).div_ceil(source) as i32;
+        Ok(RECT {
+            left: origin.x + scale_edge(left, frame.size.width(), width),
+            top: origin.y + scale_edge(top, frame.size.height(), height),
+            right: origin.x + scale_edge(right, frame.size.width(), width),
+            bottom: origin.y + scale_edge(bottom, frame.size.height(), height),
+        })
+    }
+
     /// Показывает отдельный реквизит с его собственной растровой привязкой.
     pub(super) fn show_prop(&mut self, hwnd: HWND, prop: Prop) -> io::Result<()> {
         let [width, _, mut x, y] = ASSET_CANVASES[prop.pose.asset_index()];
@@ -149,7 +213,7 @@ impl Surface {
         scale: Size,
         mirrored: bool,
     ) -> io::Result<()> {
-        let pixels = self.cache.get(pose)?;
+        let pixels = &self.cache.get(pose)?.pixels;
         let [width, height, _, _] = ASSET_CANVASES[pose.asset_index()];
         let origin = POINT {
             x: position.x,
@@ -160,7 +224,7 @@ impl Surface {
             cy: scale.scale(height).max(1),
         };
         if size.cx > MAX_WIDTH || size.cy > MAX_HEIGHT {
-            return Err(io::Error::other("Кадр превышает размер буфера вывода"));
+            return Err(io::Error::other(resource!(ERROR_FRAME_SIZE)));
         }
         let source_origin = POINT::default();
         let blend = BLENDFUNCTION {
@@ -195,7 +259,7 @@ impl Surface {
                 ULW_ALPHA,
             ) == 0
             {
-                return Err(last_error("UpdateLayeredWindow"));
+                return Err(last_error(resource!(OP_DRAW_LAYER)));
             }
         }
         Ok(())
@@ -260,7 +324,11 @@ fn decode(source: &[u8], [width, height, _, _]: [i32; 4]) -> io::Result<Box<[u8]
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("Ожидается кадр {width} × {height} с 8-битным RGBA"),
+            format!(
+                resource!(ERROR_FRAME_FORMAT),
+                width = width,
+                height = height
+            ),
         ));
     }
 
@@ -295,7 +363,7 @@ mod tests {
         let index = pose.asset_index();
         let source = decode(ASSET_SOURCES[index], ASSET_CANVASES[index]).unwrap();
         let mut cache = SpriteCache::default();
-        let right = cache.get(pose).unwrap();
+        let right = &cache.get(pose).unwrap().pixels;
         let pixel = |x: usize, y: usize| (y * 144 + x) * 4;
         let left_muzzle = pixel(49, 110);
         let right_muzzle = pixel(87, 110);

@@ -18,6 +18,8 @@ use windows_sys::{
     w,
 };
 
+use crate::text::resource;
+
 use super::last_error;
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
@@ -39,7 +41,7 @@ impl Instance {
                 w!("Local\\CargoPets.DesktopPet.6c695c2d"),
             );
             if handle.is_null() {
-                return Err(last_error("CreateMutexW"));
+                return Err(last_error(resource!(OP_INSTANCE_MUTEX)));
             }
             let instance = Self(handle);
             if GetLastError() == ERROR_ALREADY_EXISTS {
@@ -88,7 +90,7 @@ pub(super) fn set_enabled(enabled: bool) -> io::Result<()> {
         if command.len() > MAX_COMMAND + 1 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Путь к CargoPets слишком длинный для автозапуска Windows",
+                resource!(ERROR_AUTOSTART_PATH),
             ));
         }
         // SAFETY: Данные REG_SZ содержат нулевой терминатор, буфер живёт до конца вызова.
@@ -125,7 +127,11 @@ fn command(path: impl AsRef<OsStr>) -> Vec<u16> {
 
 fn registry_error(operation: &str, status: u32) -> io::Error {
     let error = io::Error::from_raw_os_error(status as i32);
-    io::Error::other(format!("{operation}: {error}"))
+    io::Error::other(format!(
+        resource!(ERROR_OPERATION),
+        operation = operation,
+        error = error
+    ))
 }
 
 #[cfg(test)]

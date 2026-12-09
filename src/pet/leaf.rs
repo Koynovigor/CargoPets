@@ -3,7 +3,7 @@ use std::time::Duration;
 use super::{
     Desktop, Point, Pose, Prop, Size,
     animation::{self, Animation, Landmark, LandmarkName},
-    physics::between,
+    physics::{Fall, between},
     traversal::{LeafSite, nearest_leaf_site},
 };
 
@@ -12,8 +12,43 @@ const CONTACT: Landmark = Pose::LeafFxLeaf.landmark(LandmarkName::Contact);
 
 enum Phase {
     Seeking,
+    Falling(LeafFall),
     Blocked,
     Eating { sniff: Animation, eat: Animation },
+}
+
+#[derive(Clone, Copy)]
+struct LeafFall {
+    origin: Point,
+    start: Duration,
+    fall: Fall,
+}
+
+impl LeafFall {
+    fn new(origin: Point, start: Duration) -> Self {
+        Self {
+            origin,
+            start,
+            fall: Fall::new(origin.y, start),
+        }
+    }
+
+    fn position(self, goal: Point, now: Duration) -> Point {
+        let glide = self.origin.x != goal.x || self.origin.y > goal.y;
+        let elapsed = now.saturating_sub(self.start);
+        let descent = self.fall.impact_at(goal.y).0.saturating_sub(self.start);
+        let total = if glide {
+            descent.max(Duration::from_millis(160))
+        } else {
+            descent
+        };
+        let y = if self.origin.y > goal.y {
+            between(self.origin.y, goal.y, elapsed, total)
+        } else {
+            self.fall.y_at(now).min(goal.y)
+        };
+        Point::new(between(self.origin.x, goal.x, elapsed, total), y)
+    }
 }
 
 /// Цель автономного поиска, её привязка к опоре и реакция на достижение или преграду.
@@ -38,25 +73,49 @@ impl LeafRun {
 
     /// Продолжает движение после изменения обстановки, пока лист ещё можно подобрать.
     pub(super) fn retry(&mut self, now: Duration) {
-        if self.leaf_present(now) {
+        if !self.falling() && self.leaf_present(now) {
             self.phase = Phase::Seeking;
         }
     }
 
-    /// Повторно привязывает лист под указателем к ближайшей открытой опоре.
+    /// Отпускает лист из точки захвата до первой доступной опоры под ним.
     pub(super) fn place(&mut self, desktop: &Desktop, anchor: Point, size: Size, now: Duration) {
         let offset = Self::offset(size);
         let preferred = Point::new(anchor.x - offset.x, anchor.y - offset.y);
-        if let Some(site) = nearest_leaf_site(desktop, preferred, size) {
-            self.site = site;
+        self.site = Self::site_below(desktop, preferred);
+        self.phase = if preferred != self.site.position {
+            Phase::Falling(LeafFall::new(preferred, now))
+        } else {
+            Phase::Seeking
+        };
+    }
+
+    /// Запрашивает кадры и откладывает поиск, пока лист не достиг опоры.
+    pub(super) fn falling(&self) -> bool {
+        matches!(self.phase, Phase::Falling(_))
+    }
+
+    /// Разрешает питомцу начать поиск после приземления листа.
+    pub(super) fn advance_fall(&mut self, now: Duration) {
+        if let Phase::Falling(fall) = self.phase
+            && fall.position(self.site.position, now) == self.site.position
+        {
+            self.phase = Phase::Seeking;
         }
-        self.retry(now);
     }
 
     /// Сохраняет точку на том же окне или выбирает ближайшую замену у прежней точки.
-    pub(super) fn refresh_site(&mut self, desktop: &Desktop, size: Size) -> bool {
+    pub(super) fn refresh_site(&mut self, desktop: &Desktop, size: Size, now: Duration) -> bool {
         let previous = self.site;
         let point = previous.position;
+        if let Phase::Falling(fall) = self.phase {
+            let current = fall.position(point, now);
+            self.site = Self::site_below(desktop, Point::new(fall.origin.x, current.y));
+            if self.site.position != point && fall.origin.x != self.site.position.x {
+                self.phase = Phase::Falling(LeafFall::new(current, now));
+            }
+            return self.site.position != point || self.site.support != previous.support;
+        }
         let translated = if let Some(support) = previous.support {
             desktop
                 .translated_support(support.id, support.offset_x())
@@ -102,7 +161,7 @@ impl LeafRun {
     /// Возвращает позу и потребность в таймере, если движение отсутствует.
     pub(super) fn stationary_pose(&self, now: Duration) -> Option<(Pose, bool)> {
         match self.phase {
-            Phase::Seeking => None,
+            Phase::Seeking | Phase::Falling(_) => None,
             Phase::Blocked => Some((Pose::LeafBlockedSad, false)),
             Phase::Eating { sniff, eat } => {
                 let cel = if now < sniff.ends_at() {
@@ -137,14 +196,34 @@ impl LeafRun {
             return None;
         }
         let offset = Self::offset(size);
-        let point = self.site.position;
+        let mut point = self.site.position;
+        if let Phase::Falling(fall) = self.phase {
+            point = fall.position(point, now);
+        }
         Some(Prop {
             pose: Pose::LeafFxLeaf,
             anchor: held.unwrap_or(Point::new(point.x + offset.x, point.y + offset.y)),
             size,
             mirrored: false,
-            interactive: true,
+            interactive: !self.falling(),
         })
+    }
+
+    fn site_below(desktop: &Desktop, point: Point) -> LeafSite {
+        let (point, ground) = desktop.ground(point);
+        let position = Point::new(point.x, ground);
+        if let Some(support) = desktop.support_at(position) {
+            return LeafSite {
+                position,
+                support: Some(support),
+            };
+        }
+        let (floor, span) = desktop.walkable_floor(point);
+        let x = point.x.clamp(span.start, span.end - 1);
+        LeafSite {
+            position: Point::new(x, floor),
+            support: None,
+        }
     }
 
     fn offset(size: Size) -> Point {

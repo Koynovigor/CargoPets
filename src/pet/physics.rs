@@ -120,25 +120,17 @@ impl Ledge {
         }
     }
 
-    fn contains_x(self, x: i32) -> bool {
-        (self.left..self.right).contains(&x)
-    }
-
-    fn support_at(self, feet: Point, monitor: Monitor) -> Option<WindowSupport> {
+    fn support_at(self, feet: Point, monitor: Monitor, headroom: i32) -> Option<WindowSupport> {
         let window = self.window?;
-        let left = self.left.max(monitor.top_left.x);
-        let right = self.right.min(monitor.bottom_right.x);
-        let visible_height = (monitor.top_left.y + 1..monitor.floor_y).contains(&feet.y);
-        (self.y == feet.y && visible_height && (left..right).contains(&feet.x)).then_some(
-            WindowSupport {
-                id: window.id,
-                position: feet,
-                left,
-                right,
-                window_origin: window.origin,
-                window_right: window.right,
-            },
-        )
+        let span = monitor.visible_top(self, headroom)?;
+        (self.y == feet.y && span.contains(&feet.x)).then_some(WindowSupport {
+            id: window.id,
+            position: feet,
+            left: span.start,
+            right: span.end,
+            window_origin: window.origin,
+            window_right: window.right,
+        })
     }
 }
 
@@ -188,10 +180,10 @@ impl Monitor {
             && (self.top_left.y..self.bottom_right.y).contains(&point.y)
     }
 
-    fn visible_top(self, ledge: Ledge) -> Option<Range<i32>> {
+    fn visible_top(self, ledge: Ledge, headroom: i32) -> Option<Range<i32>> {
         let left = self.top_left.x.max(ledge.left);
         let right = self.bottom_right.x.min(ledge.right);
-        (left < right && (self.top_left.y + 1..self.floor_y).contains(&ledge.y))
+        (left < right && (self.top_left.y + headroom..self.floor_y).contains(&ledge.y))
             .then_some(left..right)
     }
 }
@@ -201,6 +193,7 @@ pub(crate) struct Desktop {
     primary: Monitor,
     other: Vec<Monitor>,
     ledges: Vec<Ledge>,
+    headroom: i32,
 }
 
 impl Desktop {
@@ -210,7 +203,13 @@ impl Desktop {
             primary,
             other,
             ledges,
+            headroom: 1,
         }
+    }
+
+    /// Устанавливает минимальный просвет от физического верха монитора до лап на кромке.
+    pub(super) fn set_headroom(&mut self, pixels: i32) {
+        self.headroom = pixels.max(1);
     }
 
     /// Ограничивает точку лап ближайшим монитором и определяет первую опору под ней.
@@ -221,7 +220,12 @@ impl Desktop {
         let landing_y = self
             .ledges
             .iter()
-            .filter(|edge| edge.contains_x(feet.x) && (feet.y..floor).contains(&edge.y))
+            .filter(|&&edge| {
+                edge.y >= feet.y
+                    && monitor
+                        .visible_top(edge, self.headroom)
+                        .is_some_and(|span| span.contains(&feet.x))
+            })
             .map(|edge| edge.y)
             .min()
             .unwrap_or(floor);
@@ -233,7 +237,7 @@ impl Desktop {
         let monitor = self.monitor_at(feet);
         self.ledges
             .iter()
-            .find_map(|ledge| ledge.support_at(feet, monitor))
+            .find_map(|ledge| ledge.support_at(feet, monitor, self.headroom))
     }
 
     /// Ищет открытую опору того же окна по смещению от его физической левой границы.
@@ -241,7 +245,7 @@ impl Desktop {
         self.ledges.iter().find_map(|ledge| {
             let window = ledge.window.filter(|window| window.id == id)?;
             let feet = Point::new(window.origin.x.checked_add(offset_x)?, ledge.y);
-            ledge.support_at(feet, self.monitor_at(feet))
+            ledge.support_at(feet, self.monitor_at(feet), self.headroom)
         })
     }
 
@@ -271,7 +275,7 @@ impl Desktop {
         self.ledges.iter().flat_map(move |&ledge| {
             let walk = walk.clone();
             self.monitors().filter_map(move |monitor| {
-                let top = monitor.visible_top(ledge)?;
+                let top = monitor.visible_top(ledge, self.headroom)?;
                 let min = top.start + clearance;
                 let max = top.end - 1 - clearance;
                 if floor != start.y || !walk.contains(&start.x) || min > max {
@@ -299,7 +303,7 @@ impl Desktop {
         if source == Some(window.id) {
             return None;
         }
-        let span = monitor.visible_top(ledge)?;
+        let span = monitor.visible_top(ledge, self.headroom)?;
         let clearance = size.scale(32);
         let reach = 3 * size.height();
         let dy = i64::from(start.y.abs_diff(ledge.y));
@@ -334,7 +338,7 @@ impl Desktop {
                     && arc.descent.origin_y() > origin_monitor.top_left.y)
                     || self.visible_flight(origin, goal, arc)
             })?;
-            let support = ledge.support_at(Point::new(goal_x, ledge.y), monitor)?;
+            let support = ledge.support_at(Point::new(goal_x, ledge.y), monitor, self.headroom)?;
             Some(JumpTarget {
                 support,
                 origin,
@@ -390,8 +394,11 @@ impl Desktop {
             .iter()
             .filter(|edge| (arc.descent.origin_y()..y).contains(&edge.y))
             .flat_map(|&edge| {
-                self.monitors()
-                    .filter_map(move |monitor| monitor.visible_top(edge).map(|span| (edge.y, span)))
+                self.monitors().filter_map(move |monitor| {
+                    monitor
+                        .visible_top(edge, self.headroom)
+                        .map(|span| (edge.y, span))
+                })
             })
             .chain(
                 self.floor_spans()
@@ -459,7 +466,7 @@ impl Desktop {
                 self.monitors()
                     .any(|monitor| {
                         monitor
-                            .visible_top(*ledge)
+                            .visible_top(*ledge, self.headroom)
                             .is_some_and(|span| span.contains(&point.x))
                     })
                     .then_some((at, point))
@@ -579,13 +586,17 @@ impl Desktop {
         let clearance = size.scale(32);
         self.ledges.iter().flat_map(move |&ledge| {
             self.monitors().filter_map(move |monitor| {
-                let span = monitor.visible_top(ledge)?;
+                let span = monitor.visible_top(ledge, self.headroom)?;
                 let min = span.start + clearance;
                 let max = span.end - 1 - clearance;
                 if min > max {
                     return None;
                 }
-                ledge.support_at(Point::new(x.clamp(min, max), ledge.y), monitor)
+                ledge.support_at(
+                    Point::new(x.clamp(min, max), ledge.y),
+                    monitor,
+                    self.headroom,
+                )
             })
         })
     }
