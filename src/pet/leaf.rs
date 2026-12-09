@@ -1,0 +1,209 @@
+use std::time::Duration;
+
+use super::{
+    Desktop, Point, Pose, Prop, Size,
+    animation::{self, Animation, Landmark, LandmarkName},
+    physics::between,
+    traversal::{LeafSite, nearest_leaf_site},
+};
+
+const BITE: Landmark = Pose::LeafFoundBite.landmark(LandmarkName::Mouth);
+const CONTACT: Landmark = Pose::LeafFxLeaf.landmark(LandmarkName::Contact);
+
+enum Phase {
+    Seeking,
+    Blocked,
+    Eating { sniff: Animation, eat: Animation },
+}
+
+/// Цель автономного поиска, её привязка к опоре и реакция на достижение или преграду.
+pub(super) struct LeafRun {
+    site: LeafSite,
+    phase: Phase,
+}
+
+impl LeafRun {
+    /// Начинает поиск листа на выбранной опоре.
+    pub(super) fn new(site: LeafSite) -> Self {
+        Self {
+            site,
+            phase: Phase::Seeking,
+        }
+    }
+
+    /// Возвращает точку лап, в которой пасть совпадёт с листом во время укуса.
+    pub(super) fn site(&self) -> LeafSite {
+        self.site
+    }
+
+    /// Продолжает движение после изменения обстановки, пока лист ещё можно подобрать.
+    pub(super) fn retry(&mut self, now: Duration) {
+        if self.leaf_present(now) {
+            self.phase = Phase::Seeking;
+        }
+    }
+
+    /// Повторно привязывает лист под указателем к ближайшей открытой опоре.
+    pub(super) fn place(&mut self, desktop: &Desktop, anchor: Point, size: Size, now: Duration) {
+        let offset = Self::offset(size);
+        let preferred = Point::new(anchor.x - offset.x, anchor.y - offset.y);
+        if let Some(site) = nearest_leaf_site(desktop, preferred, size) {
+            self.site = site;
+        }
+        self.retry(now);
+    }
+
+    /// Сохраняет точку на том же окне или выбирает ближайшую замену у прежней точки.
+    pub(super) fn refresh_site(&mut self, desktop: &Desktop, size: Size) -> bool {
+        let previous = self.site;
+        let point = previous.position;
+        let translated = if let Some(support) = previous.support {
+            desktop
+                .translated_support(support.id, support.offset_x())
+                .map(|support| LeafSite {
+                    position: support.position,
+                    support: Some(support),
+                })
+        } else {
+            let (feet, floor) = desktop.ground(point);
+            (feet == point && floor == point.y && point.y == desktop.floor_y(point))
+                .then_some(previous)
+        };
+        let nearby = || {
+            nearest_leaf_site(desktop, point, size).filter(|site| {
+                let dx = u64::from(site.position.x.abs_diff(point.x));
+                let dy = u64::from(site.position.y.abs_diff(point.y));
+                dx + dy <= size.scale(100) as u64
+            })
+        };
+        if let Some(next) = translated.or_else(nearby) {
+            self.site = next;
+        }
+        self.site.position != previous.position || self.site.support != previous.support
+    }
+
+    /// Проверяет, нужен ли новый маршрут до текущего листа.
+    pub(super) fn seeking(&self) -> bool {
+        matches!(self.phase, Phase::Seeking)
+    }
+
+    /// Показывает статичную реакцию до следующего изменения рабочего стола или перетаскивания.
+    pub(super) fn block(&mut self) {
+        self.phase = Phase::Blocked;
+    }
+
+    /// На точной позиции запускает обнюхивание, укус и жевание.
+    pub(super) fn eat(&mut self, now: Duration) {
+        let sniff = Animation::new(now, animation::LEAF_SNIFF);
+        let eat = Animation::new(sniff.ends_at(), animation::LEAF_FOUND);
+        self.phase = Phase::Eating { sniff, eat };
+    }
+
+    /// Возвращает позу и потребность в таймере, если движение отсутствует.
+    pub(super) fn stationary_pose(&self, now: Duration) -> Option<(Pose, bool)> {
+        match self.phase {
+            Phase::Seeking => None,
+            Phase::Blocked => Some((Pose::LeafBlockedSad, false)),
+            Phase::Eating { sniff, eat } => {
+                let cel = if now < sniff.ends_at() {
+                    sniff.frame_at(now)
+                } else {
+                    eat.frame_at(now)
+                };
+                cel.map(|cel| (cel.pose, true))
+            }
+        }
+    }
+
+    /// Проверяет окончание анимации после исчезновения листа.
+    pub(super) fn finished(&self, now: Duration) -> bool {
+        matches!(self.phase, Phase::Eating { eat, .. } if eat.ends_at() <= now)
+    }
+
+    fn leaf_present(&self, now: Duration) -> bool {
+        match self.phase {
+            Phase::Eating { eat, .. } => {
+                now < eat
+                    .starts_pose(Pose::LeafFoundBite)
+                    .unwrap_or(eat.ends_at())
+            }
+            _ => true,
+        }
+    }
+
+    /// Возвращает видимый лист до укуса и сохраняет доступность для ввода при перемещении.
+    pub(super) fn prop(&self, size: Size, held: Option<Point>, now: Duration) -> Option<Prop> {
+        if !self.leaf_present(now) {
+            return None;
+        }
+        let offset = Self::offset(size);
+        let point = self.site.position;
+        Some(Prop {
+            pose: Pose::LeafFxLeaf,
+            anchor: held.unwrap_or(Point::new(point.x + offset.x, point.y + offset.y)),
+            size,
+            mirrored: false,
+            interactive: true,
+        })
+    }
+
+    fn offset(size: Size) -> Point {
+        let bite = BITE.offset(size, false);
+        let contact = CONTACT.offset(size, false);
+        Point::new(bite.x - contact.x, bite.y - contact.y)
+    }
+}
+
+/// Прямой шаг маршрута по одной непрерывной опоре.
+#[derive(Clone, Copy)]
+pub(super) struct LeafWalk {
+    from: Point,
+    to: Point,
+    start: Duration,
+    duration: Duration,
+}
+
+impl LeafWalk {
+    /// Задаёт скорость шага в физических пикселях с учётом масштаба тела.
+    pub(super) fn new(from: Point, to: Point, size: Size, start: Duration) -> Self {
+        let time =
+            (1000 * u64::from(from.x.abs_diff(to.x))).div_ceil(size.scale(165).max(80) as u64);
+        Self {
+            from,
+            to,
+            start,
+            duration: Duration::from_millis(time),
+        }
+    }
+
+    /// Вычисляет положение лап и завершение шага по времени.
+    pub(super) fn step(self, now: Duration) -> (Point, bool) {
+        let time = now.saturating_sub(self.start);
+        let feet = Point::new(
+            between(self.from.x, self.to.x, time, self.duration),
+            self.from.y,
+        );
+        (feet, time >= self.duration)
+    }
+
+    /// Проверяет, осталась ли до конца шага непрерывная опора в новом снимке.
+    pub(super) fn can_continue(self, desktop: &Desktop, from: LeafSite) -> bool {
+        if let Some(support) = from.support {
+            self.to.y == support.position.y && (support.left..support.right).contains(&self.to.x)
+        } else {
+            let (floor_y, columns) = desktop.walkable_floor(from.position);
+            from.position.y == floor_y && self.to.y == floor_y && columns.contains(&self.to.x)
+        }
+    }
+
+    /// Возвращает текущий кадр цикла шага и направление.
+    pub(super) fn pose(self, now: Duration) -> (Pose, bool) {
+        (
+            animation::loop_pose(
+                animation::LEDGE_WALK,
+                now.saturating_sub(self.start).as_millis(),
+            ),
+            self.to.x < self.from.x,
+        )
+    }
+}

@@ -1,4 +1,11 @@
-use std::{cell::Cell, io, mem::size_of, ptr::null_mut};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    io,
+    mem::size_of,
+    ops::Range,
+    ptr::null_mut,
+};
 
 use windows_sys::{
     Win32::{
@@ -20,14 +27,14 @@ use windows_sys::{
                 EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetWindowLongW,
                 GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, OBJID_WINDOW,
                 PostMessageW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
-                WS_EX_TOOLWINDOW,
+                WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
             },
         },
     },
     core::BOOL,
 };
 
-use crate::pet::{Desktop, Ledge, Monitor, Point};
+use crate::pet::{Desktop, Ledge, Monitor, Point, WindowId};
 
 use super::last_error;
 
@@ -36,6 +43,28 @@ pub(super) const CHANGED: u32 = WM_APP + 5;
 
 thread_local! {
     static TARGET: Cell<Option<(HWND, bool)>> = const { Cell::new(None) };
+    static WINDOW_IDS: RefCell<WindowIds> = RefCell::new(WindowIds::default());
+}
+
+#[derive(Default)]
+struct WindowIds {
+    next: u64,
+    observed: HashMap<HWND, (u32, u32, WindowId)>,
+}
+
+impl WindowIds {
+    fn observe(&mut self, hwnd: HWND, process: u32, thread: u32) -> WindowId {
+        if let Some(&(last_process, last_thread, id)) = self.observed.get(&hwnd)
+            && (process, thread) == (last_process, last_thread)
+        {
+            return id;
+        }
+
+        let id = WindowId::new(self.next);
+        self.next += 1;
+        self.observed.insert(hwnd, (process, thread, id));
+        id
+    }
 }
 
 /// Подписка на изменения окон, привязанная к потоку окна питомца.
@@ -81,6 +110,7 @@ impl Watch {
 impl Drop for Watch {
     fn drop(&mut self) {
         TARGET.set(None);
+        WINDOW_IDS.with_borrow_mut(|ids| ids.observed.clear());
         for &hook in &self.0 {
             // SAFETY: Подписка зарегистрирована на текущем потоке и снимается один раз.
             unsafe { UnhookWinEvent(hook) };
@@ -122,7 +152,11 @@ unsafe extern "system" fn window_event(
         return;
     }
     match event {
-        EVENT_OBJECT_DESTROY => invalidate(),
+        EVENT_OBJECT_DESTROY => {
+            // Событие может прийти после освобождения HWND, когда сведения об окне уже недоступны.
+            WINDOW_IDS.with_borrow_mut(|ids| ids.observed.remove(&hwnd));
+            invalidate();
+        }
         EVENT_SYSTEM_FOREGROUND
         | EVENT_SYSTEM_MINIMIZESTART
         | EVENT_SYSTEM_MINIMIZEEND
@@ -170,11 +204,8 @@ pub(super) fn snapshot() -> io::Result<Desktop> {
         .filter(|&monitor| monitor != primary)
         .filter_map(work_area)
         .collect();
-    Ok(Desktop::new(
-        floor,
-        other,
-        exposed_tops(&window_frames(std::process::id())?),
-    ))
+    let frames = window_frames(std::process::id())?;
+    Ok(Desktop::new(floor, other, exposed_tops(&frames)))
 }
 
 fn work_area(handle: HMONITOR) -> Option<Monitor> {
@@ -198,6 +229,10 @@ fn monitor_from_info(info: &MONITORINFO) -> Option<Monitor> {
             Point::new(bounds.right, bounds.bottom),
             floor,
         )
+        .with_work_bounds(
+            Point::new(info.rcWork.left, info.rcWork.top),
+            Point::new(info.rcWork.right, floor),
+        )
     })
 }
 
@@ -220,7 +255,7 @@ struct WindowFrames {
 
 struct WindowFrame {
     bounds: RECT,
-    supports_pet: bool,
+    support: Option<WindowId>,
 }
 
 fn window_frames(exclude_process: u32) -> io::Result<Vec<WindowFrame>> {
@@ -245,14 +280,20 @@ unsafe extern "system" fn collect_window(hwnd: HWND, data: LPARAM) -> BOOL {
 }
 
 fn window_frame(hwnd: HWND, exclude_process: u32) -> Option<WindowFrame> {
+    // SAFETY: Оба запроса допускают, что окно уже исчезло.
+    if unsafe { IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 } {
+        return None;
+    }
     let mut process = 0;
-    // SAFETY: Все запросы допускают исчезновение окна, process доступна для записи.
-    if unsafe {
-        IsWindowVisible(hwnd) == 0
-            || IsIconic(hwnd) != 0
-            || GetWindowThreadProcessId(hwnd, &mut process) == 0
-            || process == exclude_process
-    } {
+    // SAFETY: HWND получен при перечислении, process доступна для записи.
+    let thread = unsafe { GetWindowThreadProcessId(hwnd, &mut process) };
+    if thread == 0 || process == exclude_process {
+        return None;
+    }
+    // SAFETY: HWND получен при перечислении, запрос стиля принимает этот дескриптор.
+    let style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+    let click_through_layer = WS_EX_LAYERED | WS_EX_TRANSPARENT;
+    if style & click_through_layer == click_through_layer {
         return None;
     }
     let mut class = [0u16; 256];
@@ -271,8 +312,7 @@ fn window_frame(hwnd: HWND, exclude_process: u32) -> Option<WindowFrame> {
         return None;
     }
 
-    // SAFETY: GetWindowLongW читает расширенный стиль по HWND.
-    let tool = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOOLWINDOW != 0;
+    let tool = style & WS_EX_TOOLWINDOW != 0;
     let menu = class[..len].iter().copied().eq("#32768".encode_utf16());
     let mut cloaked = 0u32;
     let mut frame = RECT::default();
@@ -299,20 +339,22 @@ fn window_frame(hwnd: HWND, exclude_process: u32) -> Option<WindowFrame> {
             return None;
         }
     }
-    (frame.left < frame.right && frame.top < frame.bottom).then_some(WindowFrame {
+    (frame.left < frame.right && frame.top < frame.bottom).then(|| WindowFrame {
         bounds: frame,
-        supports_pet: !tool && !menu,
+        support: (!tool && !menu)
+            .then(|| WINDOW_IDS.with_borrow_mut(|ids| ids.observe(hwnd, process, thread))),
     })
 }
 
 fn exposed_tops(frames: &[WindowFrame]) -> Vec<Ledge> {
     let mut ledges = Vec::new();
-    let mut covers = Vec::<&RECT>::new();
+    let mut covers = Vec::new();
     for (index, window) in frames.iter().enumerate() {
-        if !window.supports_pet {
+        let Some(id) = window.support else {
             continue;
-        }
+        };
         let frame = window.bounds;
+        let origin = Point::new(frame.left, frame.top);
         // EnumWindows перечисляет окна сверху вниз по Z-порядку.
         covers.clear();
         covers.extend(
@@ -323,21 +365,38 @@ fn exposed_tops(frames: &[WindowFrame]) -> Vec<Ledge> {
                     (cover.top..cover.bottom).contains(&frame.top)
                         && cover.left < frame.right
                         && cover.right > frame.left
-                }),
+                })
+                .map(|cover| cover.left..cover.right),
         );
-        covers.sort_unstable_by_key(|cover| cover.left);
-        let mut left = frame.left;
-        for cover in &covers {
-            if left < cover.left {
-                ledges.push(Ledge::new(left, cover.left, frame.top));
-            }
-            left = left.max(cover.right);
-        }
-        if left < frame.right {
-            ledges.push(Ledge::new(left, frame.right, frame.top));
-        }
+        for_each_exposed(frame.left..frame.right, &mut covers, |range| {
+            ledges.push(Ledge::for_window(
+                range.start,
+                range.end,
+                origin,
+                frame.right,
+                id,
+            ));
+        });
     }
     ledges
+}
+
+fn for_each_exposed(
+    bounds: Range<i32>,
+    covers: &mut [Range<i32>],
+    mut expose: impl FnMut(Range<i32>),
+) {
+    covers.sort_unstable_by_key(|cover| cover.start);
+    let mut start = bounds.start;
+    for cover in covers {
+        if start < cover.start {
+            expose(start..cover.start);
+        }
+        start = start.max(cover.end);
+    }
+    if start < bounds.end {
+        expose(start..bounds.end);
+    }
 }
 
 #[cfg(test)]
@@ -351,13 +410,14 @@ mod tests {
     use windows_sys::{
         Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, MSG, PM_REMOVE, PeekMessageW, SW_HIDE,
-            SW_SHOWNOACTIVATE, ShowWindow, WS_EX_NOACTIVATE, WS_POPUP,
+            SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongW,
+            SetWindowPos, ShowWindow, WS_EX_NOACTIVATE, WS_POPUP,
         },
         w,
     };
 
     use super::*;
-    use crate::pet::{Action, Pet, Size};
+    use crate::pet::{Action, Pet, PetCommand, Size};
 
     fn test_desktop(ledges: Vec<Ledge>) -> Desktop {
         Desktop::new(
@@ -377,7 +437,7 @@ mod tests {
                     right: 400,
                     bottom: 450,
                 },
-                supports_pet: false,
+                support: None,
             },
             WindowFrame {
                 bounds: RECT {
@@ -386,9 +446,19 @@ mod tests {
                     right: 550,
                     bottom: 600,
                 },
-                supports_pet: true,
+                support: Some(WindowId::new(1)),
             },
         ]));
+        let open = desktop.support_at(Point::new(239, 350)).unwrap();
+        assert_eq!((open.left, open.right), (100, 240));
+        assert_eq!(open.window_origin, Point::new(100, 350));
+        assert_eq!(open.window_right, 550);
+        assert!(desktop.support_at(Point::new(240, 350)).is_none());
+        assert!(desktop.translated_support(open.id, 140).is_none());
+        let right = desktop.translated_support(open.id, 300).unwrap();
+        assert_eq!(right.position, Point::new(400, 350));
+        assert_eq!((right.left, right.right), (400, 550));
+
         let mut pet = Pet::new(Point::new(182, 20), Point::new(4, 4), Size::NORMAL, desktop);
         pet.update(Action::Tick, Duration::from_secs(2));
         assert_eq!(pet.view(Duration::from_secs(2)).frame.origin.y, 644);
@@ -442,6 +512,38 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_docked_app_bar_limits_the_space_for_the_paper_plane() {
+        let monitor = monitor_from_info(&MONITORINFO {
+            rcMonitor: RECT {
+                left: 0,
+                top: 0,
+                right: 1000,
+                bottom: 850,
+            },
+            rcWork: RECT {
+                left: 870,
+                top: 50,
+                right: 1000,
+                bottom: 800,
+            },
+            ..MONITORINFO::default()
+        })
+        .unwrap();
+        let mut pet = Pet::new(
+            Point::new(862, 644),
+            Point::new(4, 4),
+            Size::NORMAL,
+            Desktop::new(monitor, Vec::new(), Vec::new()),
+        );
+        pet.update(Action::Command(PetCommand::PaperPlane), Duration::ZERO);
+        pet.update(Action::Tick, Duration::from_millis(500));
+        let view = pet.view(Duration::from_millis(500));
+        assert_eq!(view.frame.origin, Point::new(862, 644));
+        assert!(!view.needs_timer);
+        assert!(view.props.into_iter().all(|prop| prop.is_none()));
+    }
+
     struct TestWindow(HWND);
 
     impl Drop for TestWindow {
@@ -471,6 +573,135 @@ mod tests {
         });
         assert!(!window.0.is_null());
         window
+    }
+
+    fn native_window_layout(window: &TestWindow) -> Desktop {
+        let frames: Vec<_> = window_frame(window.0, 0).into_iter().collect();
+        Desktop::new(
+            Monitor::new(Point::new(-7960, 0), Point::new(-7000, 840), 800),
+            Vec::new(),
+            exposed_tops(&frames),
+        )
+    }
+
+    #[test]
+    fn a_click_through_layer_does_not_cover_a_ledge() {
+        let overlay = test_window();
+        let ledge = WindowFrame {
+            bounds: RECT {
+                left: -7990,
+                top: 350,
+                right: -7830,
+                bottom: 510,
+            },
+            support: Some(WindowId::new(700)),
+        };
+        let layered = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        // SAFETY: Тест настраивает и показывает собственное окно на текущем потоке.
+        unsafe {
+            SetWindowLongW(overlay.0, GWL_EXSTYLE, layered as i32);
+            ShowWindow(overlay.0, SW_SHOWNOACTIVATE);
+        }
+        let mut frames = vec![window_frame(overlay.0, 0).unwrap(), ledge];
+        let monitor = Monitor::new(Point::new(-8100, 0), Point::new(-7000, 840), 800);
+        let paws = Point::new(-7900, 350);
+        let covered = Desktop::new(monitor, Vec::new(), exposed_tops(&frames));
+        assert!(covered.support_at(paws).is_none());
+
+        // SAFETY: Тест меняет расширенный стиль того же окна.
+        unsafe {
+            SetWindowLongW(overlay.0, GWL_EXSTYLE, (layered | WS_EX_TRANSPARENT) as i32);
+        }
+        frames.splice(..1, window_frame(overlay.0, 0));
+        let exposed = Desktop::new(monitor, Vec::new(), exposed_tops(&frames));
+        assert_eq!(exposed.support_at(paws).unwrap().id, WindowId::new(700));
+    }
+
+    #[test]
+    fn a_moved_native_window_preserves_support_offset_and_clips_to_the_monitor() {
+        let window = test_window();
+        // SAFETY: Тестовое окно живёт на текущем потоке.
+        unsafe { ShowWindow(window.0, SW_SHOWNOACTIVATE) };
+        let support = native_window_layout(&window)
+            .support_at(Point::new(-7950, 300))
+            .unwrap();
+        assert_eq!(support.left, -7960);
+        assert_eq!(support.offset_x(), 50);
+        assert!(
+            native_window_layout(&window)
+                .support_at(Point::new(-7961, 300))
+                .is_none()
+        );
+
+        // SAFETY: Тестовое окно живёт на текущем потоке, меняется только его позиция.
+        assert_ne!(
+            unsafe {
+                SetWindowPos(
+                    window.0,
+                    null_mut(),
+                    -7930,
+                    355,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+                )
+            },
+            0
+        );
+        let moved = native_window_layout(&window)
+            .translated_support(support.id, support.offset_x())
+            .unwrap();
+        assert_eq!(moved.position, Point::new(-7880, 355));
+        assert_eq!((moved.left, moved.right), (-7930, -7730));
+    }
+
+    #[test]
+    fn a_different_native_window_at_the_same_position_does_not_inherit_the_attachment() {
+        let original = test_window();
+        let replacement = test_window();
+        // SAFETY: Оба окна живут на текущем потоке.
+        unsafe { ShowWindow(original.0, SW_SHOWNOACTIVATE) };
+        let feet = Point::new(-7950, 300);
+        let support = native_window_layout(&original).support_at(feet).unwrap();
+        drop(original);
+        // SAFETY: Окно для замены живёт на текущем потоке.
+        unsafe { ShowWindow(replacement.0, SW_SHOWNOACTIVATE) };
+        let desktop = native_window_layout(&replacement);
+        assert!(desktop.support_at(feet).is_some());
+        assert!(
+            desktop
+                .translated_support(support.id, support.offset_x())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_destroy_event_revokes_the_attachment_even_when_the_handle_is_observed_again() {
+        let window = test_window();
+        // SAFETY: Тестовое окно живёт на текущем потоке.
+        unsafe { ShowWindow(window.0, SW_SHOWNOACTIVATE) };
+        let feet = Point::new(-7950, 300);
+        let support = native_window_layout(&window).support_at(feet).unwrap();
+
+        // SAFETY: Аргументы изображают уведомление об уничтожении окна с тем же HWND.
+        unsafe {
+            window_event(
+                null_mut(),
+                EVENT_OBJECT_DESTROY,
+                window.0,
+                OBJID_WINDOW,
+                CHILDID_SELF as i32,
+                0,
+                0,
+            );
+        }
+        let desktop = native_window_layout(&window);
+        assert!(desktop.support_at(feet).is_some());
+        assert!(
+            desktop
+                .translated_support(support.id, support.offset_x())
+                .is_none()
+        );
     }
 
     fn receive_change(window: &TestWindow) -> bool {

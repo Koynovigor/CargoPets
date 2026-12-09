@@ -20,8 +20,9 @@ use crate::pet::Size;
 use crate::windows::brand::IconVariant;
 
 use super::{
-    AUTOSTART, CLOSE_BUTTON, ICON_BUTTON, Layout, OPEN_BUTTON, RESTART_BUTTON, SETTINGS_BUTTON,
-    SLIDER, VALUE, VISIBILITY, icon_button_text, set_value,
+    ACTIVITIES_BUTTON, ACTIVITY_STATUS, AUTOSTART, ActivityCommand, CLOSE_BUTTON, ICON_BUTTON,
+    Layout, OPEN_BUTTON, RESTART_BUTTON, SETTINGS_BUTTON, SLIDER, VALUE, VISIBILITY,
+    icon_button_text, set_value,
 };
 
 /// Содержимое всплывающей панели CargoPets.
@@ -35,6 +36,8 @@ pub(in crate::windows) enum Content {
         /// Видимость питомца на рабочем столе.
         visible: bool,
     },
+    /// Действия питомца и игры.
+    Activities,
     /// Действия над приложением из области уведомлений.
     Tray {
         /// Доступность действия «Скрыть».
@@ -43,10 +46,14 @@ pub(in crate::windows) enum Content {
 }
 
 impl Content {
+    /// Предельные размеры страниц до масштабирования по DPI.
+    pub(super) const MAX_DIMENSIONS: [i32; 2] = [356, 238];
+
     /// Возвращает ширину и высоту панели до масштабирования по DPI.
     pub(super) fn dimensions(&self) -> [i32; 2] {
         match self {
-            Self::Settings { .. } => [268, 196],
+            Self::Settings { .. } => [268, 234],
+            Self::Activities => [Self::MAX_DIMENSIONS[0], 229],
             Self::Tray { .. } => [218, 238],
         }
     }
@@ -55,6 +62,7 @@ impl Content {
     pub(super) fn title(&self) -> PCWSTR {
         match self {
             Self::Settings { .. } => w!("Настройки CargoPets"),
+            Self::Activities => w!("Действия питомца CargoPets"),
             Self::Tray { .. } => w!("Действия CargoPets"),
         }
     }
@@ -67,6 +75,7 @@ impl Content {
                 autostart,
                 visible,
             } => settings(layout, size, autostart, visible, variant),
+            Self::Activities => activities(layout),
             Self::Tray { visible } => tray_actions(layout, visible),
         }
     }
@@ -105,6 +114,7 @@ fn settings(
         0,
         [171, 144, 81, 34],
     )?;
+    layout.button(w!("Действия"), ACTIVITIES_BUTTON, 0, [16, 184, 236, 34])?;
     let range = (Size::MAX_PERCENT << 16) | Size::MIN_PERCENT;
     // SAFETY: slider — нативный trackbar, сообщения получают только числовые аргументы.
     unsafe {
@@ -115,6 +125,34 @@ fn settings(
     }
     set_value(layout.parent, size.percent());
     Ok(slider)
+}
+
+fn activities(layout: &Layout) -> io::Result<HWND> {
+    use ActivityCommand as Command;
+
+    layout.label(w!("Действия питомца"), 0, 0, [50, 20, 170, 23])?;
+    let feed = layout.button(w!("Покормить"), Command::Feed as i32, 0, [16, 54, 158, 31])?;
+    for (index, (command, label)) in [
+        (Command::Drink, w!("Дать воды")),
+        (Command::Sleep, w!("Уложить спать")),
+        (Command::WindowJump, w!("Прыжок между окнами")),
+        (Command::PaperPlane, w!("Самолётик")),
+        (Command::HiddenLeaf, w!("Спрятанный лист")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let cell = index as i32 + 1;
+        layout.button(
+            label,
+            command as i32,
+            0,
+            [16 + (cell % 2) * 166, 54 + (cell / 2) * 35, 158, 31],
+        )?;
+    }
+    layout.button(w!("Настройки"), SETTINGS_BUTTON, 0, [238, 15, 102, 30])?;
+    layout.label(w!(""), ACTIVITY_STATUS, 0, [16, 198, 324, 21])?;
+    Ok(feed)
 }
 
 fn tray_actions(layout: &Layout, visible: bool) -> io::Result<HWND> {

@@ -1,0 +1,2971 @@
+{
+  "schema": "cargopets.animation_catalog.v1",
+  "language": "ru",
+  "purpose": "Полная покадровая спецификация для производства и проверки спрайтов CargoPets. Описания активностей относятся к планируемому поведению.",
+  "format": {
+    "files": "Статические PNG, 8 бит на канал, RGBA (тип 6), без чересстрочной развёртки и APNG. Альфа в PNG прямая, цвет в пикселях с A=0 равен нулю. Цветовое пространство sRGB.",
+    "coordinate_system": "Целые физические пиксели логического холста при масштабе 100%. Начало слева вверху, x вправо, y вниз. anchor_px относится к логическому холсту и может находиться в прозрачной области.",
+    "body_canvas_px": [
+      144,
+      160
+    ],
+    "body_origin_px": [
+      68,
+      156
+    ],
+    "body_ground_rule": "grounded: покрытие контактной стопы пересекает y=154..156, пикселей с A>0 под y=156 нет, отдельные эффекты рисуются в своём слое. carried и airborne допускают просвет и движение вокруг неизменной логической точки. Положение модели переносит весь холст.",
+    "facing": "front изображается один раз. mirror_right изображается лицом вправо и зеркалируется адаптером. После отражения x точки опоры равен width_px − 1 − исходный x, чтобы экранная точка осталась прежней.",
+    "sampling": "При упаковке исходника применяйте один масштаб для данного персонажа и камеры, с корректной фильтрацией альфы. Масштабирование CargoPets проверяется при 20%, 100% и 200%.",
+    "playback": "once проигрывает все длительности один раз, loop повторяет их с первого элемента, hold показывает ровно один кадр без таймера, event меняет статичный кадр при указанном visual_event. У кадров once и loop duration_ms больше нуля. У hold и event duration_ms равен нулю.",
+    "event_semantics": "visual_event фигуры или реквизита относится к началу кадра. completion_event применяется после полной длительности одноразового клипа. При пропуске кадров из-за задержки кадра одноразовый переход всё равно применяется один раз. Прерывание прекращает связанные эффекты.",
+    "motion_semantics": "render_lift_px используется существующим прыжком на месте. Сдвиг вдоль кромки, положение в прыжке между окнами и траектории реквизита задаются моделью.",
+    "alpha_profiles": {
+      "solid_core": "Есть прозрачное поле, различимое ядро с A≥250 и сглаживание переходов. Фон, ореолы и посторонние компоненты отсутствуют.",
+      "translucent": "Есть прозрачное поле и различимые пиксели с промежуточной альфой. Непрозрачное ядро необязательно."
+    },
+    "frame_review": "Проверяйте каждую фазу по pose и review, по контактному листу на светлом и тёмном фоне и вместе с соседними фазами. Для циклов обязателен просмотр стыка. Сравнивайте масштаб и узнаваемые детали с одним утверждённым образом.",
+    "interaction": "Декоративный реквизит пропускает указатель. Лист принимает перетаскивание, пока питомец ищет маршрут или ждёт помощи.",
+    "frame_landmarks": "landmarks_px фиксирует критические местные точки кадра, например nose, mouth, chin и leaf_tip_near. Координаты отсчитываются от левого верхнего угла исходного PNG. Для PNG в source_mirrors генератор отражает точки вокруг опоры по правилу x = 2 × anchor_x − x вместе с исходным изображением. При показе в обратную сторону нормализованная точка отражается по правилу x = width_px − 1 − x. attachment_px задаёт положение якоря реквизита в нормализованном холсте тела, без движения лап."
+  },
+  "authoring": {
+    "asset_root_template": "assets/characters/<character_id>/",
+    "default_character": "giraffe",
+    "master_reference": "assets/cat/idle.png",
+    "source_mirrors": {
+      "giraffe": [
+        "drag_brake/gather",
+        "drag_brake/held",
+        "drag_brake/plant",
+        "drag_run/far_contact",
+        "drag_run/far_flight",
+        "drag_run/far_load",
+        "drag_run/far_pass",
+        "drag_run/near_contact",
+        "drag_run/near_flight",
+        "drag_run/near_load",
+        "drag_run/near_pass",
+        "ledge_stop/plant",
+        "ledge_stop/settle",
+        "ledge_walk/far_load",
+        "ledge_walk/far_pass",
+        "ledge_walk/far_place",
+        "ledge_walk/far_reach",
+        "ledge_walk/near_load",
+        "ledge_walk/near_pass",
+        "ledge_walk/near_place",
+        "ledge_walk/near_reach",
+        "look_down/back_step",
+        "look_down/lean",
+        "look_down/look",
+        "look_down/safe",
+        "look_down/withdraw"
+      ]
+    },
+    "support_references": [
+      "assets/cat/crouch.png",
+      "assets/cat/takeoff.png",
+      "assets/cat/airborne.png",
+      "assets/cat/descent.png",
+      "assets/cat/landing.png",
+      "assets/cat/recovery.png"
+    ],
+    "new_character": "Выберите свой нейтральный образ. Сохраните идентификаторы активностей, клипов и ресурсов, размеры холста, логические точки опоры, направление и порядок фаз. Создайте по одному PNG для каждого уникального ключа в assets по пути output относительно папки нового персонажа. giraffe_source применим только к текущему жирафу и не требуется для нового персонажа.",
+    "anatomy_mapping": "Текст фаз описывает ориентиры жирафа. Для другой анатомии сопоставьте передние и задние ноги с доступными опорами, направление головы с направлением взгляда и жест шеи с движением верхней части корпуса. Сохраните читаемость действий, контактные моменты и чередование шага.",
+    "identity": "Текущий жираф имеет округлый компактный оранжевый корпус, тёмно-коричневый контур, пятна с узкими кремовыми перемычками, кремовую морду и рожки, рыжий чуб и хвост с тёмной кисточкой. Свет и масштаб сохраняются от фазы к фазе. В горизонтальных действиях исходный круглый фронтальный контур и пропорции корпуса сохраняются. Направление показывают короткие копыта, глаза и наклон головы.",
+    "image_route": "Новые растровые позы и реквизит создаёт встроенный ImageGen с настоящим прозрачным фоном. Перед упаковкой для каждого изображения проверяют исходный размер, альфу и отсутствие пересечений между ячейками.",
+    "references": [
+      {
+        "title": "Agent Sprite Forge — Generate 2D Sprite",
+        "url": "https://github.com/0x0funky/agent-sprite-forge/tree/main/skills/generate2dsprite"
+      },
+      {
+        "title": "Agent Sprite Forge — Animation planning",
+        "url": "https://github.com/0x0funky/agent-sprite-forge/blob/main/skills/generate2dsprite/references/animation-planning.md"
+      },
+      {
+        "title": "Agent Sprite Forge — Frames and clips",
+        "url": "https://github.com/0x0funky/agent-sprite-forge/blob/main/skills/generate2dsprite/references/frames-and-clips.md"
+      },
+      {
+        "title": "Aseprite — Onion Skinning",
+        "url": "https://aseprite.org/docs/onion-skinning/"
+      }
+    ]
+  },
+  "baseline_clips": [
+    "idle",
+    "click_jump",
+    "fall"
+  ],
+  "activities": [
+    {
+      "number": 1,
+      "id": "drag_run",
+      "name": "Бег при перетаскивании",
+      "trigger": "Движение с захватом после превышения системного порога.",
+      "observable": "Горизонтальный бег следует величине и знаку горизонтальной скорости. Преобладающее вертикальное движение вызывает соответствующую позу. Точка захвата остаётся под указателем.",
+      "clips": [
+        "drag_run",
+        "drag_up",
+        "drag_down"
+      ]
+    },
+    {
+      "number": 2,
+      "id": "drag_brake",
+      "name": "Торможение, удержание и разворот",
+      "trigger": "Пауза или смена направления во время перетаскивания.",
+      "observable": "После короткой паузы играет торможение и остаётся неподвижная поза. Смена направления показывает разворот перед новым циклом.",
+      "clips": [
+        "drag_run",
+        "drag_brake",
+        "drag_hold",
+        "drag_turn"
+      ]
+    },
+    {
+      "number": 3,
+      "id": "land",
+      "name": "Мягкое и тяжёлое приземление",
+      "trigger": "Контакт с первой открытой опорой после падения.",
+      "observable": "Вариант определяется по скорости в момент контакта. Положение опорной точки одинаково в обоих вариантах.",
+      "clips": [
+        "land_soft",
+        "land_hard"
+      ]
+    },
+    {
+      "number": 4,
+      "id": "heart",
+      "name": "Сердечко",
+      "trigger": "Подходящее завершённое поглаживание, кормление или приземление.",
+      "observable": "Редкий короткий эффект запускается только при подходящем событии. Сердце поднимается от головы и исчезает. Эффект пропускает указатель.",
+      "clips": [
+        "heart_reaction",
+        "heart_fx"
+      ]
+    },
+    {
+      "number": 5,
+      "id": "feed",
+      "name": "Кормление с веточки",
+      "trigger": "Команда «Угостить».",
+      "observable": "Еда показывается отдельной веткой. Листья исчезают по одному на видимом контакте, затем ветка убирается.",
+      "clips": [
+        "feed",
+        "branch_fx"
+      ]
+    },
+    {
+      "number": 6,
+      "id": "pet_stroke",
+      "name": "Поглаживание",
+      "trigger": "Три заметных смещения указателя по спрайту без нажатой кнопки при любой скорости.",
+      "observable": "После короткой паузы питомец закрывает глаза и наклоняется навстречу. Пока указатель движется по нему, поза сохраняется и завершается после паузы.",
+      "clips": [
+        "pet_stroke"
+      ]
+    },
+    {
+      "number": 7,
+      "id": "drink",
+      "name": "Питьё из миски",
+      "trigger": "Команда «Напоить».",
+      "observable": "Миска сохраняет положение, рябь синхронна глотку, капля отделяется от подбородка при подъёме.",
+      "clips": [
+        "drink",
+        "bowl_fx",
+        "water_drop_fx"
+      ]
+    },
+    {
+      "number": 8,
+      "id": "restore_stretch",
+      "name": "Потягивание при возврате",
+      "trigger": "Переход из скрытого состояния в видимое.",
+      "observable": "Потягивание проигрывается один раз на опоре. При потере опоры во время скрытия сначала выполняется падение.",
+      "clips": [
+        "restore_stretch"
+      ]
+    },
+    {
+      "number": 9,
+      "id": "sleep",
+      "name": "Сон и пробуждение",
+      "trigger": "Команда «Уложить спать», затем короткий щелчок по питомцу.",
+      "observable": "Жираф сворачивается, над ним поднимается знак сна. Затем поза и знак остаются в покое до пробуждения.",
+      "clips": [
+        "sleep_enter",
+        "sleep_hold",
+        "sleep_wake",
+        "sleep_fx"
+      ]
+    },
+    {
+      "number": 10,
+      "id": "ledge_walk",
+      "name": "Прогулка по кромке",
+      "trigger": "Подходящее завершённое приземление на открытый участок окна.",
+      "observable": "Несколько шагов в пределах одного непрерывного участка. Остановку ограничивают безопасная опорная ширина и границы текущего монитора.",
+      "clips": [
+        "ledge_walk",
+        "ledge_stop"
+      ]
+    },
+    {
+      "number": 11,
+      "id": "look_down",
+      "name": "Заглядывание с края",
+      "trigger": "Подходящее окончание прогулки у фактического края окна.",
+      "observable": "Питомец смотрит ниже, затем отступает по той же опоре. Закрытая часть кромки границей окна для этой реакции не считается.",
+      "clips": [
+        "ledge_walk",
+        "ledge_stop",
+        "look_down"
+      ]
+    },
+    {
+      "number": 12,
+      "id": "window_ride",
+      "name": "Поездка на двигающемся окне",
+      "trigger": "Окно под лапами перемещается и оставляет текущую точку видимой.",
+      "observable": "Питомец сохраняет расстояние от левой границы того же окна. Возвращается к ровной позе после прекращения движения.",
+      "clips": [
+        "window_ride"
+      ]
+    },
+    {
+      "number": 13,
+      "id": "support_surprise",
+      "name": "Удивление при исчезновении опоры",
+      "trigger": "Поддерживающее окно или его опорный участок исчезает.",
+      "observable": "Удивление играет поверх начавшегося падения. Следующая посадка разрешается по актуальной геометрии.",
+      "clips": [
+        "support_surprise"
+      ]
+    },
+    {
+      "number": 14,
+      "id": "ledge_jump",
+      "name": "Прыжок на соседнее окно",
+      "trigger": "Команда «Прыжок между окнами».",
+      "observable": "Питомец подходит к открытой кромке и прыгает, когда прямое расстояние между открытыми кромками не больше трёх его текущих высот. В полёте учитывается актуальная геометрия.",
+      "clips": [
+        "ledge_jump"
+      ]
+    },
+    {
+      "number": 17,
+      "id": "paper_plane",
+      "name": "Погоня за самолётиком",
+      "trigger": "Команда «Самолётик» в меню действий.",
+      "observable": "После короткой паузы самолётик сам взлетает и летит до двух секунд в рабочей области экрана. Питомец следит за ним с опоры.",
+      "clips": [
+        "ledge_walk",
+        "ledge_stop",
+        "plane_watch",
+        "plane_finish",
+        "plane_fx"
+      ]
+    },
+    {
+      "number": 18,
+      "id": "hidden_leaf",
+      "name": "Поиск листика",
+      "trigger": "Команда «Спрятанный лист» в меню действий.",
+      "observable": "Лист появляется в доступном месте. Питомец сам идёт и прыгает к нему, затем съедает лист. Если путь пропал, питомец грустит и ждёт изменений опоры или положения листа.",
+      "clips": [
+        "ledge_walk",
+        "ledge_stop",
+        "ledge_jump",
+        "leaf_sniff",
+        "leaf_found",
+        "leaf_fx",
+        "leaf_blocked"
+      ]
+    }
+  ],
+  "assets": {
+    "baseline/airborne": {
+      "output": "body/baseline/airborne.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core",
+      "giraffe_source": "assets/cat/airborne.png"
+    },
+    "baseline/crouch": {
+      "output": "body/baseline/crouch.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core",
+      "giraffe_source": "assets/cat/crouch.png"
+    },
+    "baseline/descent": {
+      "output": "body/baseline/descent.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core",
+      "giraffe_source": "assets/cat/descent.png"
+    },
+    "baseline/idle": {
+      "output": "body/baseline/idle.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core",
+      "giraffe_source": "assets/cat/idle.png"
+    },
+    "baseline/landing": {
+      "output": "body/baseline/landing.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core",
+      "giraffe_source": "assets/cat/landing.png"
+    },
+    "baseline/recovery": {
+      "output": "body/baseline/recovery.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core",
+      "giraffe_source": "assets/cat/recovery.png"
+    },
+    "baseline/takeoff": {
+      "output": "body/baseline/takeoff.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core",
+      "giraffe_source": "assets/cat/takeoff.png"
+    },
+    "bowl_fx/ripple": {
+      "output": "prop/bowl_fx/ripple.png",
+      "width_px": 64,
+      "height_px": 32,
+      "anchor_px": [
+        32,
+        28
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "bowl_fx/still": {
+      "output": "prop/bowl_fx/still.png",
+      "width_px": 64,
+      "height_px": 32,
+      "anchor_px": [
+        32,
+        28
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "branch_fx/bare": {
+      "output": "prop/branch_fx/bare.png",
+      "width_px": 64,
+      "height_px": 48,
+      "anchor_px": [
+        8,
+        24
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "branch_fx/one_leaf": {
+      "output": "prop/branch_fx/one_leaf.png",
+      "width_px": 64,
+      "height_px": 48,
+      "anchor_px": [
+        8,
+        24
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "branch_fx/two_leaves": {
+      "output": "prop/branch_fx/two_leaves.png",
+      "width_px": 64,
+      "height_px": 48,
+      "anchor_px": [
+        8,
+        24
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "drag_brake/gather": {
+      "output": "body/drag_brake/gather.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "drag_brake/held": {
+      "output": "body/drag_brake/held.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "drag_brake/plant": {
+      "output": "body/drag_brake/plant.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "drag_down/lean": {
+      "output": "body/drag_down/lean.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "drag_down/recover": {
+      "output": "body/drag_down/recover.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "drag_down/tuck": {
+      "output": "body/drag_down/tuck.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "drag_run/far_contact": {
+      "output": "body/drag_run/far_contact.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "drag_run/far_flight": {
+      "output": "body/drag_run/far_flight.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "drag_run/far_load": {
+      "output": "body/drag_run/far_load.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "drag_run/far_pass": {
+      "output": "body/drag_run/far_pass.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "drag_run/near_contact": {
+      "output": "body/drag_run/near_contact.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "drag_run/near_flight": {
+      "output": "body/drag_run/near_flight.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "drag_run/near_load": {
+      "output": "body/drag_run/near_load.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "drag_run/near_pass": {
+      "output": "body/drag_run/near_pass.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "drag_turn/center": {
+      "output": "body/drag_turn/center.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "drag_turn/ready": {
+      "output": "body/drag_turn/ready.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "drag_up/extend": {
+      "output": "body/drag_up/extend.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "drag_up/gather": {
+      "output": "body/drag_up/gather.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "drag_up/reach": {
+      "output": "body/drag_up/reach.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "drink/brace": {
+      "output": "body/drink/brace.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "drink/lift": {
+      "output": "body/drink/lift.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "drink/lower": {
+      "output": "body/drink/lower.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "drink/recover": {
+      "output": "body/drink/recover.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "drink/sip": {
+      "output": "body/drink/sip.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "drink/sip_pause": {
+      "output": "body/drink/sip_pause.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "feed/bite_first": {
+      "output": "body/feed/bite_first.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "feed/bite_second": {
+      "output": "body/feed/bite_second.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "feed/chew_first": {
+      "output": "body/feed/chew_first.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "feed/chew_second": {
+      "output": "body/feed/chew_second.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "feed/notice": {
+      "output": "body/feed/notice.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "feed/reach_first": {
+      "output": "body/feed/reach_first.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "feed/reach_second": {
+      "output": "body/feed/reach_second.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "feed/swallow": {
+      "output": "body/feed/swallow.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "heart_fx/fade": {
+      "output": "prop/heart_fx/fade.png",
+      "width_px": 32,
+      "height_px": 32,
+      "anchor_px": [
+        16,
+        16
+      ],
+      "alpha_profile": "translucent"
+    },
+    "heart_fx/grow": {
+      "output": "prop/heart_fx/grow.png",
+      "width_px": 32,
+      "height_px": 32,
+      "anchor_px": [
+        16,
+        16
+      ],
+      "alpha_profile": "translucent"
+    },
+    "heart_fx/rise": {
+      "output": "prop/heart_fx/rise.png",
+      "width_px": 32,
+      "height_px": 32,
+      "anchor_px": [
+        16,
+        16
+      ],
+      "alpha_profile": "translucent"
+    },
+    "heart_reaction/relax": {
+      "output": "body/heart_reaction/relax.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "heart_reaction/smile": {
+      "output": "body/heart_reaction/smile.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "land_hard/contact": {
+      "output": "body/land_hard/contact.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "land_hard/recover": {
+      "output": "body/land_hard/recover.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "land_hard/shake_a": {
+      "output": "body/land_hard/shake_a.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "land_hard/shake_b": {
+      "output": "body/land_hard/shake_b.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "land_hard/squash": {
+      "output": "body/land_hard/squash.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "land_soft/contact": {
+      "output": "body/land_soft/contact.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "land_soft/spring_back": {
+      "output": "body/land_soft/spring_back.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "leaf_found/bite": {
+      "output": "body/leaf_found/bite.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "leaf_found/chew": {
+      "output": "body/leaf_found/chew.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "leaf_found/notice": {
+      "output": "body/leaf_found/notice.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "leaf_found/reach": {
+      "output": "body/leaf_found/reach.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "leaf_found/swallow": {
+      "output": "body/leaf_found/swallow.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "leaf_fx/leaf": {
+      "output": "prop/leaf_fx/leaf.png",
+      "width_px": 32,
+      "height_px": 32,
+      "anchor_px": [
+        16,
+        16
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "leaf_sniff/lower": {
+      "output": "body/leaf_sniff/lower.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "leaf_sniff/sniff_a": {
+      "output": "body/leaf_sniff/sniff_a.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "leaf_sniff/sniff_b": {
+      "output": "body/leaf_sniff/sniff_b.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "ledge_jump/anticipate": {
+      "output": "body/ledge_jump/anticipate.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "ledge_jump/launch": {
+      "output": "body/ledge_jump/launch.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "ledge_jump/reach": {
+      "output": "body/ledge_jump/reach.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "ledge_jump/tuck": {
+      "output": "body/ledge_jump/tuck.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "ledge_stop/plant": {
+      "output": "body/ledge_stop/plant.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "ledge_stop/settle": {
+      "output": "body/ledge_stop/settle.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "ledge_walk/far_load": {
+      "output": "body/ledge_walk/far_load.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "ledge_walk/far_pass": {
+      "output": "body/ledge_walk/far_pass.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "ledge_walk/far_place": {
+      "output": "body/ledge_walk/far_place.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "ledge_walk/far_reach": {
+      "output": "body/ledge_walk/far_reach.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "ledge_walk/near_load": {
+      "output": "body/ledge_walk/near_load.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "ledge_walk/near_pass": {
+      "output": "body/ledge_walk/near_pass.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "ledge_walk/near_place": {
+      "output": "body/ledge_walk/near_place.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "ledge_walk/near_reach": {
+      "output": "body/ledge_walk/near_reach.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "look_down/back_step": {
+      "output": "body/look_down/back_step.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "look_down/lean": {
+      "output": "body/look_down/lean.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "look_down/look": {
+      "output": "body/look_down/look.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "look_down/safe": {
+      "output": "body/look_down/safe.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "look_down/withdraw": {
+      "output": "body/look_down/withdraw.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "pet_stroke/enjoy": {
+      "output": "body/pet_stroke/enjoy.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "pet_stroke/lean": {
+      "output": "body/pet_stroke/lean.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "pet_stroke/notice": {
+      "output": "body/pet_stroke/notice.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "pet_stroke/release": {
+      "output": "body/pet_stroke/release.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "plane_fx/glide": {
+      "output": "prop/plane_fx/glide.png",
+      "width_px": 56,
+      "height_px": 40,
+      "anchor_px": [
+        28,
+        20
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "plane_watch/finish": {
+      "output": "body/plane_watch/finish.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "plane_watch/notice": {
+      "output": "body/plane_watch/notice.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "plane_watch/ready": {
+      "output": "body/plane_watch/ready.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "restore_stretch/brace": {
+      "output": "body/restore_stretch/brace.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "restore_stretch/relax": {
+      "output": "body/restore_stretch/relax.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "restore_stretch/stretch": {
+      "output": "body/restore_stretch/stretch.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "restore_stretch/survey_left": {
+      "output": "body/restore_stretch/survey_left.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "restore_stretch/survey_right": {
+      "output": "body/restore_stretch/survey_right.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "sleep_enter/curl": {
+      "output": "body/sleep_enter/curl.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "sleep_enter/fold": {
+      "output": "body/sleep_enter/fold.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "sleep_enter/yawn": {
+      "output": "body/sleep_enter/yawn.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "sleep_wake/blink": {
+      "output": "body/sleep_wake/blink.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "sleep_wake/rise": {
+      "output": "body/sleep_wake/rise.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "sleep_wake/stand": {
+      "output": "body/sleep_wake/stand.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "support_surprise/startle": {
+      "output": "body/support_surprise/startle.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "support_surprise/tuck": {
+      "output": "body/support_surprise/tuck.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "water_drop_fx/fall": {
+      "output": "prop/water_drop_fx/fall.png",
+      "width_px": 32,
+      "height_px": 32,
+      "anchor_px": [
+        16,
+        16
+      ],
+      "alpha_profile": "translucent"
+    },
+    "water_drop_fx/release": {
+      "output": "prop/water_drop_fx/release.png",
+      "width_px": 32,
+      "height_px": 32,
+      "anchor_px": [
+        16,
+        16
+      ],
+      "alpha_profile": "translucent"
+    },
+    "water_drop_fx/splash": {
+      "output": "prop/water_drop_fx/splash.png",
+      "width_px": 32,
+      "height_px": 32,
+      "anchor_px": [
+        16,
+        16
+      ],
+      "alpha_profile": "translucent"
+    },
+    "window_ride/balance": {
+      "output": "body/window_ride/balance.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "window_ride/lean": {
+      "output": "body/window_ride/lean.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "window_ride/recover": {
+      "output": "body/window_ride/recover.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "sleep_fx/z": {
+      "output": "prop/sleep_fx/z.png",
+      "width_px": 34,
+      "height_px": 32,
+      "anchor_px": [
+        17,
+        16
+      ],
+      "alpha_profile": "solid_core"
+    },
+    "leaf_blocked/sad": {
+      "output": "body/leaf_blocked/sad.png",
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "alpha_profile": "solid_core"
+    }
+  },
+  "clips": {
+    "idle": {
+      "track": "body",
+      "activities": [],
+      "playback": "hold",
+      "facing": "front",
+      "description": "Поза покоя",
+      "frames": [
+        {
+          "phase": "neutral",
+          "asset": "baseline/idle",
+          "duration_ms": 0,
+          "grounding": "grounded",
+          "pose": "Нейтральное положение головы, открытые глаза, вес на опорных конечностях.",
+          "review": "Силуэт читается в размере 29 × 32, взгляд направлен вперёд."
+        }
+      ]
+    },
+    "click_jump": {
+      "track": "body",
+      "activities": [],
+      "playback": "once",
+      "facing": "front",
+      "description": "Прыжок на месте по короткому щелчку",
+      "frames": [
+        {
+          "phase": "crouch",
+          "asset": "baseline/crouch",
+          "duration_ms": 104,
+          "grounding": "grounded",
+          "pose": "Приседает, опускает голову и сжимает корпус.",
+          "review": "Точка опоры сохраняется при приседании."
+        },
+        {
+          "phase": "takeoff",
+          "asset": "baseline/takeoff",
+          "duration_ms": 72,
+          "grounding": "airborne",
+          "pose": "Выпрямляется и отталкивается, передние ноги отрываются.",
+          "review": "Подъём задаётся смещением всего спрайта.",
+          "render_lift_px": 12
+        },
+        {
+          "phase": "airborne",
+          "asset": "baseline/airborne",
+          "duration_ms": 124,
+          "grounding": "airborne",
+          "pose": "В верхней точке собирает ноги под корпусом.",
+          "review": "Голова и хвост остаются различимы.",
+          "render_lift_px": 25
+        },
+        {
+          "phase": "descent",
+          "asset": "baseline/descent",
+          "duration_ms": 72,
+          "grounding": "airborne",
+          "pose": "Раскрывает ноги к опоре на спуске.",
+          "review": "Поза заранее показывает направление падения.",
+          "render_lift_px": 11
+        },
+        {
+          "phase": "landing",
+          "asset": "baseline/landing",
+          "duration_ms": 111,
+          "grounding": "grounded",
+          "pose": "Сгибает ноги при контакте.",
+          "review": "Опорная линия совпадает с исходной."
+        },
+        {
+          "phase": "recover",
+          "asset": "baseline/recovery",
+          "duration_ms": 124,
+          "grounding": "grounded",
+          "pose": "Возвращает корпус и голову в нейтральное положение.",
+          "review": "Последний кадр переходит в покой без смещения."
+        }
+      ]
+    },
+    "fall": {
+      "track": "body",
+      "activities": [],
+      "playback": "hold",
+      "facing": "front",
+      "description": "Поза в управляемом гравитацией падении",
+      "frames": [
+        {
+          "phase": "descent",
+          "asset": "baseline/descent",
+          "duration_ms": 0,
+          "grounding": "airborne",
+          "pose": "Вытягивает ноги к опоре, тело остаётся собранным.",
+          "review": "Положение в воздухе задаёт модель."
+        }
+      ]
+    },
+    "drag_run": {
+      "track": "body",
+      "activities": [
+        1,
+        2
+      ],
+      "playback": "loop",
+      "facing": "mirror_right",
+      "description": "Ритм бега за горизонтальным движением курсора",
+      "frames": [
+        {
+          "phase": "near_contact",
+          "asset": "drag_run/near_contact",
+          "duration_ms": 78,
+          "grounding": "carried",
+          "pose": "Выносит правое переднее копыто немного вперёд, левое отводит под корпус. Взгляд чуть сдвигается вправо.",
+          "review": "Круглый фронтальный контур корпуса совпадает с исходным, правое копыто ведёт.",
+          "visual_event": "near_contact"
+        },
+        {
+          "phase": "near_load",
+          "asset": "drag_run/near_load",
+          "duration_ms": 78,
+          "grounding": "carried",
+          "pose": "Переносит вес на правое копыто, слегка опускает уши и брови, готовит левое копыто к шагу.",
+          "review": "Видна фаза нагрузки без вытягивания корпуса."
+        },
+        {
+          "phase": "near_pass",
+          "asset": "drag_run/near_pass",
+          "duration_ms": 68,
+          "grounding": "carried",
+          "pose": "Левое копыто проходит под округлым корпусом, правое начинает отталкиваться.",
+          "review": "Оба коротких копыта читаются раздельно, контур туловища стабилен."
+        },
+        {
+          "phase": "near_flight",
+          "asset": "drag_run/near_flight",
+          "duration_ms": 68,
+          "grounding": "airborne",
+          "pose": "Поджимает оба копыта, начинает готовить левое к следующему шагу.",
+          "review": "Подъём виден по копытам и небольшому просвету, без растяжения туловища."
+        },
+        {
+          "phase": "far_contact",
+          "asset": "drag_run/far_contact",
+          "duration_ms": 78,
+          "grounding": "carried",
+          "pose": "Левое копыто ведёт следующий шаг в сторону указателя, правое уходит под корпус.",
+          "review": "Левое ведущее копыто отличает кадр от первого контакта.",
+          "visual_event": "far_contact"
+        },
+        {
+          "phase": "far_load",
+          "asset": "drag_run/far_load",
+          "duration_ms": 78,
+          "grounding": "carried",
+          "pose": "Принимает вес на левое копыто и слегка опускает уши.",
+          "review": "Копыта остаются короткими, округлый корпус прежней ширины."
+        },
+        {
+          "phase": "far_pass",
+          "asset": "drag_run/far_pass",
+          "duration_ms": 68,
+          "grounding": "carried",
+          "pose": "Правое копыто проходит под корпусом и готовится к шагу.",
+          "review": "При смене опор хорошо видны два разных положения копыт."
+        },
+        {
+          "phase": "far_flight",
+          "asset": "drag_run/far_flight",
+          "duration_ms": 68,
+          "grounding": "airborne",
+          "pose": "На миг поднимает оба копыта, правое раскрывается к первому кадру.",
+          "review": "Стык сохраняет круглую форму, исходный ракурс и положение корпуса."
+        }
+      ]
+    },
+    "drag_up": {
+      "track": "body",
+      "activities": [
+        1
+      ],
+      "playback": "loop",
+      "facing": "front",
+      "description": "Тянется за курсором вверх",
+      "frames": [
+        {
+          "phase": "reach",
+          "asset": "drag_up/reach",
+          "duration_ms": 124,
+          "grounding": "carried",
+          "pose": "Поднимает подбородок, вытягивает шею и одну ногу вверх по диагонали.",
+          "review": "Удлинение относится к шее, размер головы стабилен."
+        },
+        {
+          "phase": "gather",
+          "asset": "drag_up/gather",
+          "duration_ms": 111,
+          "grounding": "carried",
+          "pose": "На мгновение подбирает ноги под корпус и смотрит выше.",
+          "review": "Силуэт отличается от кадра reach."
+        },
+        {
+          "phase": "extend",
+          "asset": "drag_up/extend",
+          "duration_ms": 124,
+          "grounding": "carried",
+          "pose": "Снова вытягивается, теперь ведёт другая нога.",
+          "review": "Нет скачка корпуса при повторе."
+        }
+      ]
+    },
+    "drag_down": {
+      "track": "body",
+      "activities": [
+        1
+      ],
+      "playback": "loop",
+      "facing": "front",
+      "description": "При быстром движении курсора вниз поджимает ноги",
+      "frames": [
+        {
+          "phase": "tuck",
+          "asset": "drag_down/tuck",
+          "duration_ms": 111,
+          "grounding": "carried",
+          "pose": "Подбирает ноги и смотрит вниз, уши слегка подняты.",
+          "review": "Силуэт компактнее drag_up."
+        },
+        {
+          "phase": "lean",
+          "asset": "drag_down/lean",
+          "duration_ms": 117,
+          "grounding": "carried",
+          "pose": "Наклоняет голову вниз, прижимает передние копыта ближе друг к другу.",
+          "review": "Взгляд и ноги остаются различимы."
+        },
+        {
+          "phase": "recover",
+          "asset": "drag_down/recover",
+          "duration_ms": 111,
+          "grounding": "carried",
+          "pose": "Ослабляет наклон, оставляет ноги поджатыми.",
+          "review": "Последний кадр возвращается к tuck без рывка."
+        }
+      ]
+    },
+    "drag_brake": {
+      "track": "body",
+      "activities": [
+        2
+      ],
+      "playback": "once",
+      "facing": "mirror_right",
+      "description": "Последний шаг при остановке курсора",
+      "frames": [
+        {
+          "phase": "plant",
+          "asset": "drag_brake/plant",
+          "duration_ms": 98,
+          "grounding": "carried",
+          "pose": "Выносит ближнее копыто вперёд и слегка отклоняется назад.",
+          "review": "Поза читается как торможение в прежнем направлении."
+        },
+        {
+          "phase": "gather",
+          "asset": "drag_brake/gather",
+          "duration_ms": 111,
+          "grounding": "carried",
+          "pose": "Подтягивает задние ноги под корпус и выравнивает шею.",
+          "review": "Корпус не скачет относительно точки захвата."
+        },
+        {
+          "phase": "held",
+          "asset": "drag_brake/held",
+          "duration_ms": 104,
+          "grounding": "carried",
+          "pose": "Замирает в расслабленной позе захвата, ноги под телом.",
+          "review": "Последняя поза совпадает с drag_hold."
+        }
+      ]
+    },
+    "drag_hold": {
+      "track": "body",
+      "activities": [
+        2
+      ],
+      "playback": "hold",
+      "facing": "mirror_right",
+      "description": "Статичная поза при удержании на месте",
+      "frames": [
+        {
+          "phase": "held",
+          "asset": "drag_brake/held",
+          "duration_ms": 0,
+          "grounding": "carried",
+          "pose": "Сбалансированная поза в руках, взгляд остаётся направленным по последнему движению.",
+          "review": "В простое кадр остаётся неподвижным."
+        }
+      ]
+    },
+    "drag_turn": {
+      "track": "body",
+      "activities": [
+        2
+      ],
+      "playback": "once",
+      "facing": "front",
+      "description": "Короткий переход при развороте в руках",
+      "frames": [
+        {
+          "phase": "center",
+          "asset": "drag_turn/center",
+          "duration_ms": 91,
+          "grounding": "carried",
+          "pose": "Подтягивает ноги и на миг поворачивает морду к зрителю.",
+          "review": "Поза симметрична в переходе слева направо и справа налево."
+        },
+        {
+          "phase": "ready",
+          "asset": "drag_turn/ready",
+          "duration_ms": 85,
+          "grounding": "carried",
+          "pose": "Чуть вытягивает шею и переносит вес к следующему шагу.",
+          "review": "Вход в зеркальный бег без скачка масштаба."
+        }
+      ]
+    },
+    "land_soft": {
+      "track": "body",
+      "activities": [
+        3
+      ],
+      "playback": "once",
+      "facing": "front",
+      "description": "Короткое падение",
+      "frames": [
+        {
+          "phase": "contact",
+          "asset": "land_soft/contact",
+          "duration_ms": 98,
+          "grounding": "grounded",
+          "pose": "Слегка сгибает передние ноги и опускает корпус.",
+          "review": "Стопы визуально стоят на опоре.",
+          "visual_event": "contact"
+        },
+        {
+          "phase": "spring_back",
+          "asset": "land_soft/spring_back",
+          "duration_ms": 111,
+          "grounding": "grounded",
+          "pose": "Мягко распрямляется до нейтрального силуэта.",
+          "review": "Амплитуда меньше, чем у тяжёлой посадки."
+        }
+      ]
+    },
+    "land_hard": {
+      "track": "body",
+      "activities": [
+        3
+      ],
+      "playback": "once",
+      "facing": "front",
+      "description": "Длинное падение",
+      "frames": [
+        {
+          "phase": "contact",
+          "asset": "land_hard/contact",
+          "duration_ms": 124,
+          "grounding": "grounded",
+          "pose": "Широко ставит ноги, уши и корпус резко опускаются.",
+          "review": "Точка опоры совпадает с мягкой посадкой.",
+          "visual_event": "contact"
+        },
+        {
+          "phase": "squash",
+          "asset": "land_hard/squash",
+          "duration_ms": 143,
+          "grounding": "grounded",
+          "pose": "Глубже приседает, шея сгибается, хвост по инерции поднят.",
+          "review": "Хорошо отличается от мягкой посадки."
+        },
+        {
+          "phase": "shake_a",
+          "asset": "land_hard/shake_a",
+          "duration_ms": 98,
+          "grounding": "grounded",
+          "pose": "Быстро наклоняет морду в одну сторону и встряхивает уши.",
+          "review": "Корпус и опора стабильны."
+        },
+        {
+          "phase": "shake_b",
+          "asset": "land_hard/shake_b",
+          "duration_ms": 98,
+          "grounding": "grounded",
+          "pose": "Наклоняет морду в противоположную сторону.",
+          "review": "Различима противоположная фаза при 100%."
+        },
+        {
+          "phase": "recover",
+          "asset": "land_hard/recover",
+          "duration_ms": 143,
+          "grounding": "grounded",
+          "pose": "Распускает плечи, поднимает голову и выпрямляется.",
+          "review": "Завершает встряхивание без остаточного смещения."
+        }
+      ]
+    },
+    "heart_reaction": {
+      "track": "body",
+      "activities": [
+        4
+      ],
+      "playback": "once",
+      "facing": "front",
+      "description": "Улыбка на подходящее событие",
+      "frames": [
+        {
+          "phase": "smile",
+          "asset": "heart_reaction/smile",
+          "duration_ms": 163,
+          "grounding": "grounded",
+          "pose": "Чуть приподнимает подбородок и улыбается.",
+          "review": "Сердечко идёт отдельным слоем и не закрывает глаза.",
+          "visual_event": "emit_heart",
+          "landmarks_px": {
+            "head_top": [
+              71,
+              41
+            ]
+          }
+        },
+        {
+          "phase": "relax",
+          "asset": "heart_reaction/relax",
+          "duration_ms": 156,
+          "grounding": "grounded",
+          "pose": "Мягко возвращает взгляд в нейтральную позу.",
+          "review": "Может завершиться до того, как сердечко исчезнет.",
+          "landmarks_px": {
+            "head_top": [
+              71,
+              41
+            ]
+          }
+        }
+      ]
+    },
+    "feed": {
+      "track": "body",
+      "activities": [
+        5
+      ],
+      "playback": "once",
+      "facing": "mirror_right",
+      "description": "Два листа с протянутой веточки",
+      "frames": [
+        {
+          "phase": "notice",
+          "asset": "feed/notice",
+          "duration_ms": 234,
+          "grounding": "grounded",
+          "pose": "Переводит взгляд на веточку сбоку.",
+          "review": "Ветка присутствует отдельным слоем."
+        },
+        {
+          "phase": "reach_first",
+          "asset": "feed/reach_first",
+          "duration_ms": 221,
+          "grounding": "grounded",
+          "pose": "Тянется к ближайшему листу и приоткрывает рот.",
+          "review": "Рот совпадает с положением ближайшего листа.",
+          "landmarks_px": {
+            "mouth": [
+              94,
+              111
+            ]
+          }
+        },
+        {
+          "phase": "bite_first",
+          "asset": "feed/bite_first",
+          "duration_ms": 163,
+          "grounding": "grounded",
+          "pose": "Смыкает губы на первом листе.",
+          "review": "Первый лист исчезает одновременно с контактом.",
+          "visual_event": "bite_first",
+          "landmarks_px": {
+            "mouth": [
+              96,
+              110
+            ]
+          }
+        },
+        {
+          "phase": "chew_first",
+          "asset": "feed/chew_first",
+          "duration_ms": 101,
+          "grounding": "grounded",
+          "pose": "Сдвигает нижнюю челюсть и прищуривается, сохраняя опору.",
+          "review": "Второй лист всё ещё виден."
+        },
+        {
+          "phase": "chew_first_close",
+          "asset": "feed/bite_first",
+          "duration_ms": 62,
+          "grounding": "grounded",
+          "pose": "Смыкает губы при жевании первого листа.",
+          "review": "Второй лист остаётся на ветке."
+        },
+        {
+          "phase": "chew_first_release",
+          "asset": "feed/chew_first",
+          "duration_ms": 77,
+          "grounding": "grounded",
+          "pose": "Заканчивает жевательное движение и готовится ко второму листу.",
+          "review": "Опора лап и положение ветки сохраняются."
+        },
+        {
+          "phase": "reach_second",
+          "asset": "feed/reach_second",
+          "duration_ms": 228,
+          "grounding": "grounded",
+          "pose": "Тянется немного дальше ко второму листу.",
+          "review": "Новый контакт заметно дальше первого.",
+          "landmarks_px": {
+            "mouth": [
+              113,
+              106
+            ]
+          }
+        },
+        {
+          "phase": "bite_second",
+          "asset": "feed/bite_second",
+          "duration_ms": 163,
+          "grounding": "grounded",
+          "pose": "Смыкает губы на дальнем листе.",
+          "review": "Второй лист исчезает одновременно с контактом.",
+          "visual_event": "bite_second",
+          "landmarks_px": {
+            "mouth": [
+              116,
+              104
+            ]
+          }
+        },
+        {
+          "phase": "chew_second",
+          "asset": "feed/chew_second",
+          "duration_ms": 104,
+          "grounding": "grounded",
+          "pose": "Жуёт второй лист, слегка прищуриваясь.",
+          "review": "Губы размыкаются для жевательного движения."
+        },
+        {
+          "phase": "chew_second_close",
+          "asset": "feed/bite_second",
+          "duration_ms": 65,
+          "grounding": "grounded",
+          "pose": "Смыкает губы при жевании второго листа.",
+          "review": "Ветка остаётся пустой и сохраняет положение."
+        },
+        {
+          "phase": "chew_second_release",
+          "asset": "feed/chew_second",
+          "duration_ms": 78,
+          "grounding": "grounded",
+          "pose": "Сбавляет жевательное движение перед глотком.",
+          "review": "Челюсть возвращается к нейтрали без подъёма тела."
+        },
+        {
+          "phase": "swallow",
+          "asset": "feed/swallow",
+          "duration_ms": 221,
+          "grounding": "grounded",
+          "pose": "Глотает, поднимает голову и возвращается к нейтрали.",
+          "review": "Пустая ветка исчезает к началу глотка.",
+          "visual_event": "swallow"
+        }
+      ]
+    },
+    "pet_stroke": {
+      "track": "body",
+      "activities": [
+        6
+      ],
+      "playback": "once",
+      "facing": "front",
+      "description": "Реакция на несколько движений указателя по питомцу",
+      "frames": [
+        {
+          "phase": "notice",
+          "asset": "pet_stroke/notice",
+          "duration_ms": 143,
+          "grounding": "grounded",
+          "pose": "Глаза следят вверх, голова слегка поднимается.",
+          "review": "Положение морды узнаваемо до закрытия глаз."
+        },
+        {
+          "phase": "lean",
+          "asset": "pet_stroke/lean",
+          "duration_ms": 215,
+          "grounding": "grounded",
+          "pose": "Наклоняет голову к месту поглаживания и закрывает глаза.",
+          "review": "Изменяются наклон и глаза, точка опоры прежняя."
+        },
+        {
+          "phase": "enjoy",
+          "asset": "pet_stroke/enjoy",
+          "duration_ms": 273,
+          "grounding": "grounded",
+          "pose": "Держит мягкую улыбку с закрытыми глазами.",
+          "review": "Силуэт ушей различим и в уменьшенном масштабе."
+        },
+        {
+          "phase": "release",
+          "asset": "pet_stroke/release",
+          "duration_ms": 150,
+          "grounding": "grounded",
+          "pose": "Открывает глаза и выпрямляет шею.",
+          "review": "Конец мягко возвращается к покою."
+        }
+      ]
+    },
+    "drink": {
+      "track": "body",
+      "activities": [
+        7
+      ],
+      "playback": "once",
+      "facing": "mirror_right",
+      "description": "Пьёт из миски",
+      "frames": [
+        {
+          "phase": "brace",
+          "asset": "drink/brace",
+          "duration_ms": 228,
+          "grounding": "grounded",
+          "pose": "Расставляет передние ноги и замечает воду.",
+          "review": "Силуэт ног очевидно шире исходного."
+        },
+        {
+          "phase": "lower",
+          "asset": "drink/lower",
+          "duration_ms": 280,
+          "grounding": "grounded",
+          "pose": "Опускает шею к миске.",
+          "review": "Морда опускается к зарегистрированной поверхности воды."
+        },
+        {
+          "phase": "sip",
+          "asset": "drink/sip",
+          "duration_ms": 234,
+          "grounding": "grounded",
+          "pose": "Касается поверхности воды мордой.",
+          "review": "Рябь начинается в точке контакта.",
+          "visual_event": "sip",
+          "landmarks_px": {
+            "mouth": [
+              100,
+              140
+            ]
+          }
+        },
+        {
+          "phase": "sip_pause",
+          "asset": "drink/sip_pause",
+          "duration_ms": 182,
+          "grounding": "grounded",
+          "pose": "Приподнимает морду на несколько пикселей над водой.",
+          "review": "Миска и положение ног стабильны.",
+          "landmarks_px": {
+            "mouth": [
+              100,
+              135
+            ]
+          }
+        },
+        {
+          "phase": "lift",
+          "asset": "drink/lift",
+          "duration_ms": 241,
+          "grounding": "grounded",
+          "pose": "Поднимает голову, с подбородка отделяется капля.",
+          "review": "У капли отдельный слой.",
+          "visual_event": "emit_drop",
+          "landmarks_px": {
+            "chin": [
+              98,
+              112
+            ]
+          }
+        },
+        {
+          "phase": "recover",
+          "asset": "drink/recover",
+          "duration_ms": 208,
+          "grounding": "grounded",
+          "pose": "Ставит ноги в обычное положение.",
+          "review": "На выходе миска и капля исчезают."
+        }
+      ]
+    },
+    "restore_stretch": {
+      "track": "body",
+      "activities": [
+        8
+      ],
+      "playback": "once",
+      "facing": "front",
+      "description": "Потягивание при возвращении из трея",
+      "frames": [
+        {
+          "phase": "brace",
+          "asset": "restore_stretch/brace",
+          "duration_ms": 182,
+          "grounding": "grounded",
+          "pose": "Чуть наклоняется и ставит ноги для потягивания.",
+          "review": "Первый кадр узнаваем после появления."
+        },
+        {
+          "phase": "stretch",
+          "asset": "restore_stretch/stretch",
+          "duration_ms": 293,
+          "grounding": "grounded",
+          "pose": "Выпрямляет передние ноги и вытягивает шею вверх.",
+          "review": "Голова и рожки целиком помещаются на холсте."
+        },
+        {
+          "phase": "survey_left",
+          "asset": "restore_stretch/survey_left",
+          "duration_ms": 215,
+          "grounding": "grounded",
+          "pose": "Оглядывается влево, оставляя корпус на месте.",
+          "review": "Изменение взгляда разборчиво."
+        },
+        {
+          "phase": "survey_right",
+          "asset": "restore_stretch/survey_right",
+          "duration_ms": 215,
+          "grounding": "grounded",
+          "pose": "Переводит взгляд вправо.",
+          "review": "Голова не перемещается скачком."
+        },
+        {
+          "phase": "relax",
+          "asset": "restore_stretch/relax",
+          "duration_ms": 182,
+          "grounding": "grounded",
+          "pose": "Расслабляет ноги и возвращается в нейтраль.",
+          "review": "Опорная линия прежняя."
+        }
+      ]
+    },
+    "sleep_enter": {
+      "track": "body",
+      "activities": [
+        9
+      ],
+      "playback": "once",
+      "facing": "front",
+      "description": "Укладывается спать",
+      "frames": [
+        {
+          "phase": "yawn",
+          "asset": "sleep_enter/yawn",
+          "duration_ms": 286,
+          "grounding": "grounded",
+          "pose": "Приоткрывает рот и опускает веки.",
+          "review": "Зевок читается в уменьшенном масштабе."
+        },
+        {
+          "phase": "fold",
+          "asset": "sleep_enter/fold",
+          "duration_ms": 260,
+          "grounding": "grounded",
+          "pose": "Подкладывает ноги под корпус и опускает голову.",
+          "review": "Корпус приближается к прежней опорной линии."
+        },
+        {
+          "phase": "curl",
+          "asset": "sleep_enter/curl",
+          "duration_ms": 325,
+          "grounding": "grounded",
+          "pose": "Сворачивает шею на корпус и закрывает глаза.",
+          "review": "Последняя поза точно совпадает с sleep_hold."
+        }
+      ]
+    },
+    "sleep_hold": {
+      "track": "body",
+      "activities": [
+        9
+      ],
+      "playback": "hold",
+      "facing": "front",
+      "description": "Сон без анимационного таймера",
+      "frames": [
+        {
+          "phase": "asleep",
+          "asset": "sleep_enter/curl",
+          "duration_ms": 0,
+          "grounding": "grounded",
+          "pose": "Лежит со свёрнутой шеей и закрытыми глазами.",
+          "review": "Нет движения покоя, всё тело остаётся на опоре."
+        }
+      ]
+    },
+    "sleep_wake": {
+      "track": "body",
+      "activities": [
+        9
+      ],
+      "playback": "once",
+      "facing": "front",
+      "description": "Пробуждение по короткому щелчку",
+      "frames": [
+        {
+          "phase": "blink",
+          "asset": "sleep_wake/blink",
+          "duration_ms": 169,
+          "grounding": "grounded",
+          "pose": "Приоткрывает один глаз, не поднимая голову.",
+          "review": "Начинается из позы сна."
+        },
+        {
+          "phase": "rise",
+          "asset": "sleep_wake/rise",
+          "duration_ms": 221,
+          "grounding": "grounded",
+          "pose": "Поднимает голову и подставляет ноги под корпус.",
+          "review": "Поза занимает промежуточную высоту."
+        },
+        {
+          "phase": "stand",
+          "asset": "sleep_wake/stand",
+          "duration_ms": 189,
+          "grounding": "grounded",
+          "pose": "Открывает глаза и распрямляет ноги, оставаясь на месте.",
+          "review": "Переходит в статический нейтральный силуэт."
+        }
+      ]
+    },
+    "ledge_walk": {
+      "track": "body",
+      "activities": [
+        10,
+        11,
+        17,
+        18
+      ],
+      "playback": "loop",
+      "facing": "mirror_right",
+      "description": "Неторопливый шаг по видимой кромке",
+      "frames": [
+        {
+          "phase": "near_place",
+          "asset": "ledge_walk/near_place",
+          "duration_ms": 130,
+          "grounding": "grounded",
+          "pose": "Ставит ближнюю переднюю ногу впереди, дальняя задняя остаётся на опоре.",
+          "review": "Видна ближняя ведущая нога, движение корпусом следует за шагом.",
+          "visual_event": "near_contact"
+        },
+        {
+          "phase": "near_load",
+          "asset": "ledge_walk/near_load",
+          "duration_ms": 112,
+          "grounding": "grounded",
+          "pose": "Мягко переносит вес на ближнюю переднюю и дальнюю заднюю ноги.",
+          "review": "Линия опоры совпадает с контуром верхнего края окна."
+        },
+        {
+          "phase": "far_pass",
+          "asset": "ledge_walk/far_pass",
+          "duration_ms": 113,
+          "grounding": "grounded",
+          "pose": "Дальняя передняя нога проходит мимо опорной, ближняя задняя начинает шаг.",
+          "review": "Не возникает фазы, в которой все ноги оторваны."
+        },
+        {
+          "phase": "far_reach",
+          "asset": "ledge_walk/far_reach",
+          "duration_ms": 113,
+          "grounding": "grounded",
+          "pose": "Дальняя передняя тянется вперёд, ближняя передняя сохраняет контакт.",
+          "review": "Кадр читается отдельно от фазы переднего контакта."
+        },
+        {
+          "phase": "far_place",
+          "asset": "ledge_walk/far_place",
+          "duration_ms": 130,
+          "grounding": "grounded",
+          "pose": "Ставит дальнюю переднюю ногу, ближняя задняя остаётся на опоре.",
+          "review": "Другой ведущий комплект, чем в near_place.",
+          "visual_event": "far_contact"
+        },
+        {
+          "phase": "far_load",
+          "asset": "ledge_walk/far_load",
+          "duration_ms": 112,
+          "grounding": "grounded",
+          "pose": "Переносит вес на дальнюю переднюю, ближняя задняя поддерживает корпус.",
+          "review": "Корпус остаётся того же размера."
+        },
+        {
+          "phase": "near_pass",
+          "asset": "ledge_walk/near_pass",
+          "duration_ms": 113,
+          "grounding": "grounded",
+          "pose": "Ближняя передняя проходит мимо опоры, дальняя задняя начинает шаг.",
+          "review": "Смена ног читается по перекрытиям."
+        },
+        {
+          "phase": "near_reach",
+          "asset": "ledge_walk/near_reach",
+          "duration_ms": 113,
+          "grounding": "grounded",
+          "pose": "Ближняя передняя тянется к новому контакту, дальняя передняя стоит.",
+          "review": "Стык не дублирует первый контакт."
+        }
+      ]
+    },
+    "ledge_stop": {
+      "track": "body",
+      "activities": [
+        10,
+        11,
+        17,
+        18
+      ],
+      "playback": "once",
+      "facing": "mirror_right",
+      "description": "Остановка после короткой прогулки",
+      "frames": [
+        {
+          "phase": "plant",
+          "asset": "ledge_stop/plant",
+          "duration_ms": 137,
+          "grounding": "grounded",
+          "pose": "Ставит впереди ближнюю ногу и сбавляет шаг.",
+          "review": "Контакт на кромке контролирует модель."
+        },
+        {
+          "phase": "settle",
+          "asset": "ledge_stop/settle",
+          "duration_ms": 163,
+          "grounding": "grounded",
+          "pose": "Подбирает остальные ноги и переводит взгляд на путь.",
+          "review": "Вес распределён между передними и задними ногами на той же линии."
+        }
+      ]
+    },
+    "look_down": {
+      "track": "body",
+      "activities": [
+        11
+      ],
+      "playback": "once",
+      "facing": "mirror_right",
+      "description": "Заглядывает с верхней кромки, отступает",
+      "frames": [
+        {
+          "phase": "lean",
+          "asset": "look_down/lean",
+          "duration_ms": 202,
+          "grounding": "grounded",
+          "pose": "Переносит голову за край, оставляет опорные копыта до края.",
+          "review": "Нос может выступать, опорная нога остаётся на кромке."
+        },
+        {
+          "phase": "look",
+          "asset": "look_down/look",
+          "duration_ms": 299,
+          "grounding": "grounded",
+          "pose": "Наклоняет морду вниз, глаза смотрят под окно.",
+          "review": "Виден взгляд вниз, а не новый шаг вперёд."
+        },
+        {
+          "phase": "withdraw",
+          "asset": "look_down/withdraw",
+          "duration_ms": 163,
+          "grounding": "grounded",
+          "pose": "Убирает голову и переносит вес назад.",
+          "review": "Переход сохраняет позицию опоры до шага."
+        },
+        {
+          "phase": "back_step",
+          "asset": "look_down/back_step",
+          "duration_ms": 169,
+          "grounding": "grounded",
+          "pose": "Шагает назад, сохраняя взгляд в сторону края.",
+          "review": "Движение опорной точки назад задаётся моделью.",
+          "visual_event": "step_back"
+        },
+        {
+          "phase": "safe",
+          "asset": "look_down/safe",
+          "duration_ms": 156,
+          "grounding": "grounded",
+          "pose": "Останавливается дальше от края и поднимает голову.",
+          "review": "После отступления смотрит в прежнюю сторону."
+        }
+      ]
+    },
+    "window_ride": {
+      "track": "body",
+      "activities": [
+        12
+      ],
+      "playback": "once",
+      "facing": "mirror_right",
+      "description": "Баланс на движущейся опоре",
+      "frames": [
+        {
+          "phase": "lean",
+          "asset": "window_ride/lean",
+          "duration_ms": 130,
+          "grounding": "grounded",
+          "pose": "Разводит ноги, наклоняет шею против движения окна.",
+          "review": "Копыта остаются на опоре, в позе нет бега."
+        },
+        {
+          "phase": "balance",
+          "asset": "window_ride/balance",
+          "duration_ms": 156,
+          "grounding": "grounded",
+          "pose": "Наклоняет корпус меньше, хвост выставляет для баланса.",
+          "review": "Сильный и слабый наклоны различимы."
+        },
+        {
+          "phase": "recover",
+          "asset": "window_ride/recover",
+          "duration_ms": 156,
+          "grounding": "grounded",
+          "pose": "Выпрямляется после прекращения смещения окна.",
+          "review": "После последнего движения исчезает потребность в кадрах."
+        }
+      ]
+    },
+    "support_surprise": {
+      "track": "body",
+      "activities": [
+        13
+      ],
+      "playback": "once",
+      "facing": "front",
+      "description": "Реакция на исчезновение окна из-под лап",
+      "frames": [
+        {
+          "phase": "startle",
+          "asset": "support_surprise/startle",
+          "duration_ms": 124,
+          "grounding": "airborne",
+          "pose": "Расширяет глаза, поднимает уши, на миг разводит ноги.",
+          "review": "Выражение сразу видно в первом кадре, падение уже начато."
+        },
+        {
+          "phase": "tuck",
+          "asset": "support_surprise/tuck",
+          "duration_ms": 150,
+          "grounding": "airborne",
+          "pose": "Подбирает ноги и смотрит вниз к следующей опоре.",
+          "review": "Смещение вниз задаёт гравитация."
+        }
+      ]
+    },
+    "ledge_jump": {
+      "track": "body",
+      "activities": [
+        14,
+        18
+      ],
+      "playback": "once",
+      "facing": "mirror_right",
+      "description": "Динамическая фаза прыжка между окнами",
+      "frames": [
+        {
+          "phase": "anticipate",
+          "asset": "ledge_jump/anticipate",
+          "duration_ms": 130,
+          "grounding": "grounded",
+          "pose": "Сгибает ноги и направляет взгляд к соседней опоре.",
+          "review": "Копыта стоят на исходной опоре."
+        },
+        {
+          "phase": "launch",
+          "asset": "ledge_jump/launch",
+          "duration_ms": 91,
+          "grounding": "airborne",
+          "pose": "Разгибается и вытягивает ноги в сторону прыжка.",
+          "review": "Хорошо читается направление в обе стороны.",
+          "visual_event": "launch"
+        },
+        {
+          "phase": "tuck",
+          "asset": "ledge_jump/tuck",
+          "duration_ms": 169,
+          "grounding": "airborne",
+          "pose": "В полёте собирает ноги под корпусом и вытягивает шею.",
+          "review": "Поза читается как движение вперёд, корпус не сдвинут на холсте."
+        },
+        {
+          "phase": "reach",
+          "asset": "ledge_jump/reach",
+          "duration_ms": 137,
+          "grounding": "airborne",
+          "pose": "На спуске выставляет ноги навстречу будущей опоре.",
+          "review": "Стыкуется с мягкой или тяжёлой посадкой."
+        }
+      ]
+    },
+    "plane_watch": {
+      "track": "body",
+      "activities": [
+        17
+      ],
+      "playback": "once",
+      "facing": "mirror_right",
+      "description": "Провожает бумажный самолётик взглядом",
+      "frames": [
+        {
+          "phase": "notice",
+          "asset": "plane_watch/notice",
+          "duration_ms": 163,
+          "grounding": "grounded",
+          "pose": "Поднимает нос и переводит взгляд в сторону полёта.",
+          "review": "Самолётик виден впереди по траектории."
+        },
+        {
+          "phase": "ready",
+          "asset": "plane_watch/ready",
+          "duration_ms": 150,
+          "grounding": "grounded",
+          "pose": "Наклоняется вперёд и слегка сгибает переднюю ногу.",
+          "review": "Переход ко шагам ledge_walk без скачка масштаба."
+        }
+      ]
+    },
+    "plane_finish": {
+      "track": "body",
+      "activities": [
+        17
+      ],
+      "playback": "once",
+      "facing": "mirror_right",
+      "description": "Остановка после погони за самолётиком",
+      "frames": [
+        {
+          "phase": "finish",
+          "asset": "plane_watch/finish",
+          "duration_ms": 208,
+          "grounding": "grounded",
+          "pose": "После остановки поворачивает уши вслед самолётику.",
+          "review": "Положение ног соответствует точке остановки."
+        }
+      ]
+    },
+    "leaf_sniff": {
+      "track": "body",
+      "activities": [
+        18
+      ],
+      "playback": "once",
+      "facing": "mirror_right",
+      "description": "Обыскивает выбранное место у кромки",
+      "frames": [
+        {
+          "phase": "lower",
+          "asset": "leaf_sniff/lower",
+          "duration_ms": 182,
+          "grounding": "grounded",
+          "pose": "Опускает шею к выбранной точке, уши насторожены.",
+          "review": "Нос направлен к одному конкретному месту."
+        },
+        {
+          "phase": "sniff_a",
+          "asset": "leaf_sniff/sniff_a",
+          "duration_ms": 137,
+          "grounding": "grounded",
+          "pose": "Втягивает воздух, слегка поднимая нос.",
+          "review": "Взгляд и место поиска стабильны."
+        },
+        {
+          "phase": "sniff_b",
+          "asset": "leaf_sniff/sniff_b",
+          "duration_ms": 137,
+          "grounding": "grounded",
+          "pose": "Возвращает нос к кромке, закрывает глаза на миг.",
+          "review": "Второй вдох отличается от первого."
+        }
+      ],
+      "completion_event": "resolve_search"
+    },
+    "leaf_found": {
+      "track": "body",
+      "activities": [
+        18
+      ],
+      "playback": "once",
+      "facing": "mirror_right",
+      "description": "Съедает найденный лист",
+      "frames": [
+        {
+          "phase": "notice",
+          "asset": "leaf_found/notice",
+          "duration_ms": 182,
+          "grounding": "grounded",
+          "pose": "Открывает глаза и замечает проявившийся лист.",
+          "review": "Лист появляется в точке найденного тайника."
+        },
+        {
+          "phase": "reach",
+          "asset": "leaf_found/reach",
+          "duration_ms": 163,
+          "grounding": "grounded",
+          "pose": "Подводит рот к листу.",
+          "review": "Рот совпадает с точкой найденного листа.",
+          "landmarks_px": {
+            "mouth": [
+              101,
+              134
+            ]
+          }
+        },
+        {
+          "phase": "bite",
+          "asset": "leaf_found/bite",
+          "duration_ms": 156,
+          "grounding": "grounded",
+          "pose": "Смыкает губы на листе.",
+          "review": "Лист исчезает во время укуса.",
+          "visual_event": "bite_leaf",
+          "landmarks_px": {
+            "mouth": [
+              104,
+              138
+            ]
+          }
+        },
+        {
+          "phase": "chew",
+          "asset": "leaf_found/chew",
+          "duration_ms": 221,
+          "grounding": "grounded",
+          "pose": "Пережёвывает лист, возвращая голову вверх.",
+          "review": "Видна фаза жевания без листа на опоре."
+        },
+        {
+          "phase": "swallow",
+          "asset": "leaf_found/swallow",
+          "duration_ms": 195,
+          "grounding": "grounded",
+          "pose": "Глотает и распрямляется.",
+          "review": "Раунд завершается после глотка."
+        }
+      ]
+    },
+    "heart_fx": {
+      "track": "prop",
+      "activities": [
+        4
+      ],
+      "playback": "once",
+      "facing": "front",
+      "description": "Сердечко над головой",
+      "frames": [
+        {
+          "phase": "grow",
+          "asset": "heart_fx/grow",
+          "duration_ms": 130,
+          "grounding": "overlay",
+          "pose": "Целое маленькое красно-розовое сердце, начало подъёма.",
+          "review": "Две доли и острие читаются на светлом и тёмном фоне."
+        },
+        {
+          "phase": "rise",
+          "asset": "heart_fx/rise",
+          "duration_ms": 306,
+          "grounding": "overlay",
+          "pose": "Чуть вытянутое сердце на середине подъёма.",
+          "review": "Положение задаёт модель относительно головы."
+        },
+        {
+          "phase": "fade",
+          "asset": "heart_fx/fade",
+          "duration_ms": 247,
+          "grounding": "overlay",
+          "pose": "Контур сердца с мягким затуханием.",
+          "review": "Прозрачность убывает без тёмного ореола."
+        }
+      ],
+      "attachment_px": [
+        71,
+        28
+      ]
+    },
+    "branch_fx": {
+      "track": "prop",
+      "activities": [
+        5
+      ],
+      "playback": "event",
+      "facing": "front",
+      "description": "Отдельная ветка с двумя листьями",
+      "frames": [
+        {
+          "phase": "two_leaves",
+          "asset": "branch_fx/two_leaves",
+          "duration_ms": 0,
+          "grounding": "overlay",
+          "pose": "Тонкая ветка с двумя узнаваемыми листьями в фиксированных точках.",
+          "review": "Ближний и дальний листья отделены, ветка стоит на своём месте.",
+          "visual_event": "start",
+          "landmarks_px": {
+            "leaf_tip_near": [
+              15,
+              18
+            ],
+            "leaf_tip_far": [
+              35,
+              12
+            ]
+          }
+        },
+        {
+          "phase": "one_leaf",
+          "asset": "branch_fx/one_leaf",
+          "duration_ms": 0,
+          "grounding": "overlay",
+          "pose": "На той же ветке остался только дальний лист.",
+          "review": "Оставшийся лист и ветка зарегистрированы как в первом кадре.",
+          "visual_event": "bite_first",
+          "landmarks_px": {
+            "leaf_tip_far": [
+              35,
+              12
+            ]
+          }
+        },
+        {
+          "phase": "bare",
+          "asset": "branch_fx/bare",
+          "duration_ms": 0,
+          "grounding": "overlay",
+          "pose": "Пустая ветка после второго укуса.",
+          "review": "Контур ветки не перескакивает.",
+          "visual_event": "bite_second"
+        }
+      ],
+      "attachment_px": [
+        89,
+        116
+      ]
+    },
+    "bowl_fx": {
+      "track": "prop",
+      "activities": [
+        7
+      ],
+      "playback": "event",
+      "facing": "front",
+      "description": "Миска и поверхность воды",
+      "frames": [
+        {
+          "phase": "still",
+          "asset": "bowl_fx/still",
+          "duration_ms": 0,
+          "grounding": "overlay",
+          "pose": "Низкая миска с голубой поверхностью воды.",
+          "review": "Край миски и центр поверхности строго зарегистрированы.",
+          "visual_event": "start",
+          "landmarks_px": {
+            "water_surface": [
+              32,
+              12
+            ]
+          }
+        },
+        {
+          "phase": "ripple",
+          "asset": "bowl_fx/ripple",
+          "duration_ms": 0,
+          "grounding": "overlay",
+          "pose": "Та же миска, одно маленькое кольцо на воде.",
+          "review": "Рябь не сдвигает миску.",
+          "visual_event": "sip",
+          "landmarks_px": {
+            "water_surface": [
+              32,
+              12
+            ]
+          }
+        },
+        {
+          "phase": "calm",
+          "asset": "bowl_fx/still",
+          "duration_ms": 0,
+          "grounding": "overlay",
+          "pose": "Спокойная вода после глотка.",
+          "review": "Допустимо повторное использование начального PNG.",
+          "visual_event": "emit_drop",
+          "landmarks_px": {
+            "water_surface": [
+              32,
+              12
+            ]
+          }
+        }
+      ],
+      "attachment_px": [
+        100,
+        156
+      ]
+    },
+    "water_drop_fx": {
+      "track": "prop",
+      "activities": [
+        7
+      ],
+      "playback": "once",
+      "facing": "front",
+      "description": "Отдельная капля после глотка",
+      "frames": [
+        {
+          "phase": "release",
+          "asset": "water_drop_fx/release",
+          "duration_ms": 130,
+          "grounding": "overlay",
+          "pose": "Небольшая капля под подбородком.",
+          "review": "Силуэт читается по краям, фон прозрачный."
+        },
+        {
+          "phase": "fall",
+          "asset": "water_drop_fx/fall",
+          "duration_ms": 143,
+          "grounding": "overlay",
+          "pose": "Вытянутая капля при падении.",
+          "review": "Траекторию задаёт модель, центр остаётся зарегистрирован."
+        },
+        {
+          "phase": "splash",
+          "asset": "water_drop_fx/splash",
+          "duration_ms": 130,
+          "grounding": "overlay",
+          "pose": "Маленький разлёт воды у миски.",
+          "review": "Нет посторонних пятен за пределами капли."
+        }
+      ]
+    },
+    "plane_fx": {
+      "track": "prop",
+      "activities": [
+        17
+      ],
+      "playback": "hold",
+      "facing": "mirror_right",
+      "description": "Бумажный самолётик",
+      "frames": [
+        {
+          "phase": "glide",
+          "asset": "plane_fx/glide",
+          "duration_ms": 0,
+          "grounding": "overlay",
+          "pose": "Чёткий направленный вправо силуэт сложенного бумажного самолётика.",
+          "review": "Видно остриё, складку и крыло, без нарисованного следа."
+        }
+      ]
+    },
+    "leaf_fx": {
+      "track": "prop",
+      "activities": [
+        18
+      ],
+      "playback": "hold",
+      "facing": "front",
+      "description": "Лист, к которому питомец прокладывает путь.",
+      "frames": [
+        {
+          "phase": "leaf",
+          "asset": "leaf_fx/leaf",
+          "duration_ms": 0,
+          "grounding": "overlay",
+          "pose": "Зелёный лист на выбранной опоре. До укуса его можно перенести указателем.",
+          "review": "Точка контакта листа совпадает с ртом в фазе укуса.",
+          "landmarks_px": {
+            "contact": [
+              16,
+              16
+            ]
+          }
+        }
+      ]
+    },
+    "sleep_fx": {
+      "track": "prop",
+      "activities": [
+        9
+      ],
+      "playback": "hold",
+      "facing": "front",
+      "description": "Знак сна рядом с головой.",
+      "frames": [
+        {
+          "phase": "sleep_sign",
+          "asset": "sleep_fx/z",
+          "duration_ms": 0,
+          "grounding": "overlay",
+          "pose": "Небольшой знак Z поднимается, пока питомец сворачивается, и остаётся над ним до пробуждения.",
+          "review": "Знак читается на светлом и тёмном фоне и пропускает указатель."
+        }
+      ],
+      "attachment_px": [
+        109,
+        39
+      ]
+    },
+    "leaf_blocked": {
+      "track": "body",
+      "activities": [
+        18
+      ],
+      "playback": "hold",
+      "facing": "front",
+      "description": "Ждёт помощи, пока маршрут к листу недоступен.",
+      "frames": [
+        {
+          "phase": "sad",
+          "asset": "leaf_blocked/sad",
+          "duration_ms": 0,
+          "grounding": "grounded",
+          "pose": "Стоит в исходной позе покоя, печаль передаёт формой бровей.",
+          "review": "Силуэт, опора, пятна и морда совпадают с кадром покоя. Изменения видны только в области бровей."
+        }
+      ]
+    }
+  }
+}

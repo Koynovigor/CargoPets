@@ -80,6 +80,8 @@ These instructions apply throughout CargoPets.
   Reuse rendering resources and update the window only when its position or visible frame changes.
 - Keep runtime dependencies and assets limited to what the application needs.
   For changes to input, rendering, or scheduling, check idle CPU time and working-set memory in a representative Windows run and record the conditions in [PLAN.md](PLAN.md).
+- Keep animation phases, frame requirements, anchors, and contact landmarks in the [animation catalog](assets/animation-catalog.json).
+  Check updated PNGs and review their clips at display scale using the [asset guide](docs/animation-assets.md).
 
 ## Windows installation
 

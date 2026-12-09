@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     io::{self, Cursor},
     ptr::{NonNull, null_mut},
 };
@@ -13,15 +14,43 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow},
 };
 
-use crate::pet::{Frame, Pose, Size};
+use crate::pet::{Frame, Point, Pose, Prop, Size};
 
 use super::last_error;
 
 const WIDTH: i32 = Size::NORMAL.width();
 const HEIGHT: i32 = Size::NORMAL.height();
-const BYTES: usize = (WIDTH * HEIGHT * 4) as usize;
 const MAX_WIDTH: i32 = WIDTH * Size::MAX_PERCENT as i32 / 100;
 const MAX_HEIGHT: i32 = HEIGHT * Size::MAX_PERCENT as i32 / 100;
+const CACHE_CAPACITY: usize = 12;
+
+include!("animation_catalog.rs");
+
+#[derive(Default)]
+struct SpriteCache {
+    entries: VecDeque<(Pose, Box<[u8]>)>,
+}
+
+impl SpriteCache {
+    fn get(&mut self, pose: Pose) -> io::Result<&[u8]> {
+        if let Some(position) = self.entries.iter().position(|(key, _)| *key == pose) {
+            return Ok(&self.entries[position].1);
+        }
+
+        let index = pose.asset_index();
+        let canvas = ASSET_CANVASES[index];
+        let mut pixels = decode(ASSET_SOURCES[index], canvas).map_err(|error| {
+            io::Error::other(format!("Не удалось прочитать кадр {pose:?}: {error}"))
+        })?;
+        if MIRROR_SOURCE.contains(&pose) {
+            orient_source(&mut pixels, canvas);
+        }
+        if self.entries.len() == CACHE_CAPACITY {
+            self.entries.pop_front();
+        }
+        Ok(&self.entries.push_back_mut((pose, pixels)).1)
+    }
+}
 
 /// Один буфер GDI для вывода слоёного окна и ленивый кэш готовых кадров.
 pub(super) struct Surface {
@@ -29,7 +58,7 @@ pub(super) struct Surface {
     bitmap: HBITMAP,
     previous: HGDIOBJ,
     bits: NonNull<u8>,
-    cache: [Option<Box<[u8]>>; 7],
+    cache: SpriteCache,
 }
 
 impl Surface {
@@ -84,39 +113,55 @@ impl Surface {
             bitmap,
             previous,
             bits,
-            cache: Default::default(),
+            cache: SpriteCache::default(),
         })
     }
 
     /// Показывает заданный кадр в окне адаптера с учётом позиции и прозрачности.
     pub(super) fn show(&mut self, hwnd: HWND, frame: Frame) -> io::Result<()> {
-        let (index, source): (usize, &[u8]) = match frame.pose {
-            Pose::Idle => (0, include_bytes!("../../assets/cat/idle.png")),
-            Pose::Crouch => (1, include_bytes!("../../assets/cat/crouch.png")),
-            Pose::Takeoff => (2, include_bytes!("../../assets/cat/takeoff.png")),
-            Pose::Airborne => (3, include_bytes!("../../assets/cat/airborne.png")),
-            Pose::Descent => (4, include_bytes!("../../assets/cat/descent.png")),
-            Pose::Landing => (5, include_bytes!("../../assets/cat/landing.png")),
-            Pose::Recovery => (6, include_bytes!("../../assets/cat/recovery.png")),
-        };
-        let pixels = match &mut self.cache[index] {
-            Some(pixels) => pixels,
-            vacant => vacant.insert(decode(source).map_err(|error| {
-                io::Error::other(format!(
-                    "Не удалось загрузить кадр {:?}: {error}",
-                    frame.pose
-                ))
-            })?),
-        };
+        self.paint(
+            hwnd,
+            frame.pose,
+            frame.draw_origin(),
+            frame.size,
+            frame.mirrored,
+        )
+    }
 
+    /// Показывает отдельный реквизит с его собственной растровой привязкой.
+    pub(super) fn show_prop(&mut self, hwnd: HWND, prop: Prop) -> io::Result<()> {
+        let [width, _, mut x, y] = ASSET_CANVASES[prop.pose.asset_index()];
+        if prop.mirrored {
+            x = width - 1 - x;
+        }
+        let origin = Point::new(
+            prop.anchor.x - prop.size.scale(x),
+            prop.anchor.y - prop.size.scale(y),
+        );
+        self.paint(hwnd, prop.pose, origin, prop.size, prop.mirrored)
+    }
+
+    fn paint(
+        &mut self,
+        hwnd: HWND,
+        pose: Pose,
+        position: Point,
+        scale: Size,
+        mirrored: bool,
+    ) -> io::Result<()> {
+        let pixels = self.cache.get(pose)?;
+        let [width, height, _, _] = ASSET_CANVASES[pose.asset_index()];
         let origin = POINT {
-            x: frame.origin.x,
-            y: frame.origin.y,
+            x: position.x,
+            y: position.y,
         };
         let size = SIZE {
-            cx: frame.size.width(),
-            cy: frame.size.height(),
+            cx: scale.scale(width).max(1),
+            cy: scale.scale(height).max(1),
         };
+        if size.cx > MAX_WIDTH || size.cy > MAX_HEIGHT {
+            return Err(io::Error::other("Кадр превышает размер буфера вывода"));
+        }
         let source_origin = POINT::default();
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
@@ -131,7 +176,13 @@ impl Surface {
                 self.bits.as_ptr(),
                 (MAX_WIDTH * MAX_HEIGHT * 4) as usize,
             );
-            scale_into(pixels, target, size);
+            scale_into(
+                pixels,
+                [width as usize, height as usize],
+                target,
+                size,
+                mirrored,
+            );
             if UpdateLayeredWindow(
                 hwnd,
                 null_mut(),
@@ -162,16 +213,22 @@ impl Drop for Surface {
     }
 }
 
-fn scale_into(pixels: &[u8], target: &mut [u8], size: SIZE) {
+fn scale_into(
+    pixels: &[u8],
+    [width, height]: [usize; 2],
+    target: &mut [u8],
+    size: SIZE,
+    mirrored: bool,
+) {
     let rows = target
         .as_chunks_mut::<{ MAX_WIDTH as usize * 4 }>()
         .0
         .iter_mut();
     for (y, target_row) in rows.take(size.cy as usize).enumerate() {
-        let src_y = y * HEIGHT as usize / size.cy as usize;
-        let offset = src_y * WIDTH as usize * 4;
-        let source_row = &pixels[offset..offset + WIDTH as usize * 4];
-        if size.cx == WIDTH {
+        let src_y = y * height / size.cy as usize;
+        let offset = src_y * width * 4;
+        let source_row = &pixels[offset..offset + width * 4];
+        if size.cx as usize == width && !mirrored {
             target_row[..source_row.len()].copy_from_slice(source_row);
         } else {
             for (x, pixel) in target_row
@@ -181,7 +238,8 @@ fn scale_into(pixels: &[u8], target: &mut [u8], size: SIZE) {
                 .take(size.cx as usize)
                 .enumerate()
             {
-                let src_x = x * WIDTH as usize / size.cx as usize;
+                let src_x = x * width / size.cx as usize;
+                let src_x = if mirrored { width - 1 - src_x } else { src_x };
                 let start = src_x * 4;
                 pixel.copy_from_slice(&source_row[start..start + 4]);
             }
@@ -189,20 +247,20 @@ fn scale_into(pixels: &[u8], target: &mut [u8], size: SIZE) {
     }
 }
 
-fn decode(source: &[u8]) -> io::Result<Box<[u8]>> {
+fn decode(source: &[u8], [width, height, _, _]: [i32; 4]) -> io::Result<Box<[u8]>> {
     let mut reader = png::Decoder::new(Cursor::new(source))
         .read_info()
         .map_err(io::Error::other)?;
-    let mut pixels = vec![0; BYTES].into_boxed_slice();
+    let mut pixels = vec![0; (width * height * 4) as usize].into_boxed_slice();
     let info = reader.next_frame(&mut pixels).map_err(io::Error::other)?;
-    if info.width != WIDTH as u32
-        || info.height != HEIGHT as u32
+    if info.width != width as u32
+        || info.height != height as u32
         || info.color_type != png::ColorType::Rgba
         || info.bit_depth != png::BitDepth::Eight
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Ожидается кадр 144 × 160 с 8-битным RGBA",
+            format!("Ожидается кадр {width} × {height} с 8-битным RGBA"),
         ));
     }
 
@@ -215,4 +273,55 @@ fn decode(source: &[u8]) -> io::Result<Box<[u8]>> {
         pixel.swap(0, 2);
     }
     Ok(pixels)
+}
+
+fn orient_source(pixels: &mut [u8], [width, _, anchor_x, _]: [i32; 4]) {
+    let axis = 2 * anchor_x;
+    let first = (axis - width + 1).max(0) as usize;
+    let last = axis.min(width - 1) as usize;
+    for row in pixels.chunks_exact_mut(width as usize * 4) {
+        // Каталог проверяет, что за пределами отражаемого диапазона есть только прозрачное поле.
+        row.as_chunks_mut::<4>().0[first..=last].reverse();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_running_pose_moves_the_muzzle_to_the_resolved_side_without_moving_the_anchor() {
+        let pose = Pose::DragRunNearContact;
+        let index = pose.asset_index();
+        let source = decode(ASSET_SOURCES[index], ASSET_CANVASES[index]).unwrap();
+        let mut cache = SpriteCache::default();
+        let right = cache.get(pose).unwrap();
+        let pixel = |x: usize, y: usize| (y * 144 + x) * 4;
+        let left_muzzle = pixel(49, 110);
+        let right_muzzle = pixel(87, 110);
+        let anchor_column = pixel(68, 110);
+        assert_ne!(
+            &source[left_muzzle..left_muzzle + 4],
+            &source[right_muzzle..right_muzzle + 4]
+        );
+        assert_eq!(
+            &right[right_muzzle..right_muzzle + 4],
+            &source[left_muzzle..left_muzzle + 4]
+        );
+        assert_eq!(
+            &right[anchor_column..anchor_column + 4],
+            &source[anchor_column..anchor_column + 4]
+        );
+    }
+
+    #[test]
+    fn scaling_a_mirrored_sprite_samples_from_the_opposite_edge() {
+        let source = [10, 0, 0, 255, 20, 0, 0, 255, 30, 0, 0, 255];
+        let mut target = [255; MAX_WIDTH as usize * 4];
+        let size = SIZE { cx: 2, cy: 1 };
+        scale_into(&source, [3, 1], &mut target, size, true);
+        assert_eq!(&target[..8], &[30, 0, 0, 255, 20, 0, 0, 255]);
+        scale_into(&source, [3, 1], &mut target, size, false);
+        assert_eq!(&target[..8], &[10, 0, 0, 255, 20, 0, 0, 255]);
+    }
 }

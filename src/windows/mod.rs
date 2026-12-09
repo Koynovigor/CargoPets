@@ -6,9 +6,12 @@ mod frame_clock;
 mod menu;
 mod pointer;
 mod preferences;
+mod props;
 mod tray;
 
 use std::{
+    collections::hash_map::RandomState,
+    hash::BuildHasher,
     io,
     ptr::{null, null_mut},
     time::{Duration, Instant},
@@ -16,7 +19,9 @@ use std::{
 
 use windows_sys::{
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Foundation::{
+            ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM,
+        },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
@@ -28,21 +33,22 @@ use windows_sys::{
                 SWP_NOZORDER, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
                 WM_APP, WM_CANCELMODE, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
                 WM_MOUSEACTIVATE, WM_POINTERACTIVATE, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN,
-                WM_POINTERUP, WM_POINTERUPDATE, WM_QUIT, WM_SETTINGCHANGE, WNDCLASSW,
-                WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+                WM_POINTERLEAVE, WM_POINTERUP, WM_POINTERUPDATE, WM_QUIT, WM_SETTINGCHANGE,
+                WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                WS_POPUP,
             },
         },
     },
     w,
 };
 
-use crate::pet::{Action, Frame, Pet, Point, Size};
+use crate::pet::{Action, Frame, Pet, PetCommand, Point, Size};
 
 use self::{
     art::Surface,
     brand::IconVariant,
     frame_clock::FrameClock,
-    menu::{Content, Event, Panel},
+    menu::{ActivityCommand, Content, Event, Panel},
     tray::Tray,
 };
 
@@ -78,6 +84,7 @@ pub(super) fn run() -> io::Result<Exit> {
     let mut surface = Surface::new()?;
     let window = Window::new(origin, saved_size)?;
     let hwnd = window.0;
+    let mut prop_layers = props::Layers::new()?;
     let _watch = desktop::Watch::new(hwnd)?;
 
     // SAFETY: GetSystemMetrics принимает идентификаторы метрик Win32 без указателей.
@@ -88,7 +95,8 @@ pub(super) fn run() -> io::Result<Exit> {
         )
     };
 
-    let mut pet = Pet::new(origin, threshold, saved_size, desktop::snapshot()?);
+    let seed = RandomState::new().hash_one(0u8);
+    let mut pet = Pet::with_seed(origin, threshold, saved_size, desktop::snapshot()?, seed);
     let initial = pet.view(Duration::ZERO);
     let mut shown = initial.frame;
     surface.show(hwnd, shown)?;
@@ -166,6 +174,59 @@ pub(super) fn run() -> io::Result<Exit> {
                         }
                         Action::Cancel
                     }
+                    Event::OpenActivities => {
+                        if let Err(error) = active.replace(Content::Activities, icon_variant) {
+                            panel = None;
+                            show_error(&error);
+                        }
+                        Action::Cancel
+                    }
+                    Event::Activity(ActivityCommand::Sleep) => {
+                        panel = None;
+                        Action::Command(PetCommand::Sleep)
+                    }
+                    Event::Activity(ActivityCommand::Feed) => {
+                        panel = None;
+                        Action::Command(PetCommand::Feed)
+                    }
+                    Event::Activity(ActivityCommand::Drink) => {
+                        panel = None;
+                        Action::Command(PetCommand::Drink)
+                    }
+                    Event::Activity(ActivityCommand::WindowJump) => {
+                        let command = PetCommand::WindowJump;
+                        if !pet.can_navigate(command, epoch.elapsed()) {
+                            if let Err(error) =
+                                active.set_activity_status("Нет доступной кромки для прыжка")
+                            {
+                                show_error(&error);
+                            }
+                            continue;
+                        }
+                        panel = None;
+                        Action::Command(command)
+                    }
+                    Event::Activity(
+                        command @ (ActivityCommand::PaperPlane | ActivityCommand::HiddenLeaf),
+                    ) => {
+                        let (command, unavailable) = match command {
+                            ActivityCommand::PaperPlane => {
+                                (PetCommand::PaperPlane, "Рядом мало места для полёта")
+                            }
+                            _ => (
+                                PetCommand::HiddenLeaf,
+                                "Для тайника нужна доступная кромка окна",
+                            ),
+                        };
+                        if !pet.can_play(command, epoch.elapsed()) {
+                            if let Err(error) = active.set_activity_status(unavailable) {
+                                show_error(&error);
+                            }
+                            continue;
+                        }
+                        panel = None;
+                        Action::Command(command)
+                    }
                     Event::Restart | Event::Close => {
                         persist_size(shown.size, &mut saved_size);
                         return Ok(if matches!(event, Event::Restart) {
@@ -197,7 +258,7 @@ pub(super) fn run() -> io::Result<Exit> {
                         Action::Cancel
                     }
                 }
-            } else if message.hwnd != hwnd {
+            } else if message.hwnd != hwnd && !prop_layers.contains(message.hwnd) {
                 if !panel
                     .as_ref()
                     .is_some_and(|panel| panel.handle_navigation(&message))
@@ -227,9 +288,12 @@ pub(super) fn run() -> io::Result<Exit> {
                             continue;
                         }
                     }
-                    WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP => {
+                    WM_POINTERDOWN | WM_POINTERLEAVE | WM_POINTERUPDATE | WM_POINTERUP => {
                         match pointer::action(&message) {
                             Some(pointer::Input::Pet(action)) => {
+                                if panel.is_some() && matches!(action, Action::Hover(_)) {
+                                    continue;
+                                }
                                 if matches!(action, Action::Press(_)) && panel.take().is_some() {
                                     persist_size(shown.size, &mut saved_size);
                                 }
@@ -239,13 +303,7 @@ pub(super) fn run() -> io::Result<Exit> {
                                 if panel.is_some() {
                                     persist_size(shown.size, &mut saved_size);
                                 }
-                                open_panel(
-                                    &mut panel,
-                                    hwnd,
-                                    cursor,
-                                    settings(shown.size, visible),
-                                    icon_variant,
-                                );
+                                open_pet_menu(&mut panel, hwnd, cursor, icon_variant);
                                 Action::Cancel
                             }
                             None => continue,
@@ -280,6 +338,7 @@ pub(super) fn run() -> io::Result<Exit> {
             // SAFETY: Скрытие сохраняет окно, которому принадлежит значок в трее.
             unsafe { ShowWindow(hwnd, SW_HIDE) };
         }
+        prop_layers.show(hwnd, &mut surface, view.props)?;
         visible = view.visible;
         shown = view.frame;
         frame_clock.set_needed(view.needs_timer)?;
@@ -300,6 +359,10 @@ fn settings(size: Size, visible: bool) -> Content {
         autostart: autostart::is_enabled().ok(),
         visible,
     }
+}
+
+fn open_pet_menu(panel: &mut Option<Panel>, owner: HWND, cursor: Point, variant: IconVariant) {
+    open_panel(panel, owner, cursor, Content::Activities, variant);
 }
 
 fn open_panel(
@@ -326,17 +389,18 @@ fn persist_size(size: Size, saved: &mut Size) {
 }
 
 fn update_frame(hwnd: HWND, surface: &mut Surface, shown: Frame, next: Frame) -> io::Result<()> {
-    if shown.pose != next.pose || shown.size != next.size {
+    if shown.pose != next.pose || shown.size != next.size || shown.mirrored != next.mirrored {
         return surface.show(hwnd, next);
     }
     if shown.origin != next.origin {
         // SAFETY: hwnd принадлежит текущему потоку, флаги сохраняют размер и порядок окна.
+        let origin = next.draw_origin();
         if unsafe {
             SetWindowPos(
                 hwnd,
                 null_mut(),
-                next.origin.x,
-                next.origin.y,
+                origin.x,
+                origin.y,
                 0,
                 0,
                 SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
@@ -380,7 +444,7 @@ impl Window {
             ..WNDCLASSW::default()
         };
         // SAFETY: class и статическая строка CLASS действительны, window_proc соблюдает ABI Win32.
-        if unsafe { RegisterClassW(&class) } == 0 {
+        if unsafe { RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS } {
             return Err(last_error("RegisterClassW"));
         }
         // SAFETY: Имя класса зарегистрировано, строки завершены нулём и дополнительных данных нет.
@@ -476,9 +540,61 @@ fn last_error(operation: &str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        PM_REMOVE, PeekMessageW, SendMessageW, WM_CONTEXTMENU, WM_LBUTTONUP,
+    use windows_sys::Win32::UI::{
+        Input::KeyboardAndMouse::GetActiveWindow,
+        WindowsAndMessaging::{
+            BM_CLICK, FindWindowExW, PM_REMOVE, PeekMessageW, SendMessageW, WM_CONTEXTMENU,
+            WM_LBUTTONUP,
+        },
     };
+
+    #[test]
+    fn the_pet_context_menu_offers_actions_and_a_settings_entry_immediately() {
+        let owner = Window::new(Point::new(0, 0), Size::NORMAL).unwrap();
+        let mut panel = None;
+        open_pet_menu(
+            &mut panel,
+            owner.0,
+            Point::new(110, 650),
+            IconVariant::Amber,
+        );
+        let panel = panel.unwrap();
+        // SAFETY: Меню и очередь сообщений принадлежат текущему потоку.
+        unsafe {
+            let menu = GetActiveWindow();
+            assert!(!menu.is_null());
+            for label in [
+                w!("Покормить"),
+                w!("Дать воды"),
+                w!("Уложить спать"),
+                w!("Прыжок между окнами"),
+                w!("Самолётик"),
+                w!("Спрятанный лист"),
+            ] {
+                let command = FindWindowExW(menu, null_mut(), w!("BUTTON"), label);
+                assert!(
+                    !command.is_null(),
+                    "команда должна быть на первой странице меню"
+                );
+            }
+            for label in [
+                w!("Пузыри"),
+                w!("Отменить действие"),
+                w!("Подглядеть сбоку"),
+            ] {
+                assert!(FindWindowExW(menu, null_mut(), w!("BUTTON"), label).is_null());
+            }
+            let settings = FindWindowExW(menu, null_mut(), w!("BUTTON"), w!("Настройки"));
+            assert!(!settings.is_null());
+            SendMessageW(settings, BM_CLICK, 0, 0);
+            let mut message = MSG::default();
+            assert_ne!(
+                PeekMessageW(&mut message, owner.0, WM_APP, 0xBFFF, PM_REMOVE),
+                0
+            );
+            assert!(matches!(panel.event(&message), Some(Event::OpenSettings)));
+        }
+    }
 
     #[test]
     fn sent_tray_clicks_reach_the_window_message_loop() {

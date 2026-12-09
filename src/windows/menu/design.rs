@@ -11,9 +11,9 @@ use windows_sys::{
         HiDpi::GetDpiForWindow,
         Input::KeyboardAndMouse::GetFocus,
         WindowsAndMessaging::{
-            AW_ACTIVATE, AW_BLEND, AnimateWindow, DI_NORMAL, DrawIconEx, GetClientRect, HICON,
-            ICON_SMALL, SPI_GETCLIENTAREAANIMATION, SW_SHOW, SendMessageW, ShowWindow,
-            SystemParametersInfoW, WM_GETFONT, WM_GETICON,
+            AW_ACTIVATE, AW_BLEND, AnimateWindow, DI_NORMAL, DrawIconEx, GWLP_USERDATA,
+            GetClientRect, GetWindowLongPtrW, HICON, ICON_SMALL, SPI_GETCLIENTAREAANIMATION,
+            SW_SHOW, SendMessageW, ShowWindow, SystemParametersInfoW, WM_GETFONT, WM_GETICON,
         },
     },
     Win32::{
@@ -51,6 +51,19 @@ const fn rgb(r: u32, g: u32, b: u32) -> COLORREF {
 /// Переводит размер из 96 DPI в пиксели окна.
 pub(super) fn scale(value: i32, dpi: u32) -> i32 {
     (value * dpi as i32 + 48) / 96
+}
+
+/// Возвращает масштаб разметки, сохранённый панелью при открытии.
+pub(super) fn panel_dpi(window: HWND) -> u32 {
+    // SAFETY: Панель хранит обычное число в своём поле пользовательских данных.
+    unsafe {
+        let dpi = GetWindowLongPtrW(window, GWLP_USERDATA);
+        if dpi > 0 {
+            dpi as u32
+        } else {
+            GetDpiForWindow(window).max(96)
+        }
+    }
 }
 
 /// Создаёт шрифт Segoe UI, который вызывающий код освобождает после закрытия панели.
@@ -188,7 +201,7 @@ pub(super) fn paint_surface(window: HWND, dc: HDC) {
         fill(dc, area, SURFACE);
         let icon = SendMessageW(window, WM_GETICON, ICON_SMALL as usize, 0) as HICON;
         if !icon.is_null() {
-            let dpi = GetDpiForWindow(window).max(96);
+            let dpi = panel_dpi(window);
             let size = scale(ICON_SIZE, dpi);
             DrawIconEx(
                 dc,

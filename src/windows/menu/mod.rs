@@ -9,7 +9,7 @@ use std::{
 use windows_sys::{
     Win32::{
         Foundation::{
-            ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM,
+            ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
         },
         Graphics::Gdi::{
             DC_BRUSH, DeleteObject, GetMonitorInfoW, GetStockObject, HFONT, InvalidateRect,
@@ -18,17 +18,19 @@ use windows_sys::{
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
+            Accessibility::NotifyWinEvent,
             Controls::{
                 DRAWITEMSTRUCT, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
                 NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, TB_ENDTRACK,
             },
             HiDpi::GetDpiForWindow,
-            Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE},
+            Input::KeyboardAndMouse::{IsWindowEnabled, SetFocus, VK_ESCAPE},
             WindowsAndMessaging::{
-                BN_CLICKED, BS_OWNERDRAW, CS_DROPSHADOW, CreateWindowExW, DefWindowProcW,
-                DestroyWindow, GW_CHILD, GW_OWNER, GetDlgCtrlID, GetDlgItem, GetWindow, ICON_SMALL,
-                IDC_ARROW, IsChild, IsDialogMessageW, LoadCursorW, MSG, PostMessageW,
-                RegisterClassW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow,
+                BN_CLICKED, BS_OWNERDRAW, CHILDID_SELF, CS_DROPSHADOW, CreateWindowExW,
+                DefWindowProcW, DestroyWindow, EVENT_OBJECT_NAMECHANGE, GW_CHILD, GW_OWNER,
+                GWLP_USERDATA, GetDlgCtrlID, GetDlgItem, GetWindow, ICON_SMALL, IDC_ARROW, IsChild,
+                IsDialogMessageW, LoadCursorW, MSG, OBJID_CLIENT, PostMessageW, RegisterClassW,
+                SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
                 SetWindowPos, SetWindowTextW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CLOSE,
                 WM_COMMAND, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_HSCROLL, WM_KEYDOWN, WM_NOTIFY,
                 WM_PAINT, WM_PRINTCLIENT, WM_SETFONT, WM_SETICON, WNDCLASSW, WS_CHILD,
@@ -60,6 +62,8 @@ const SETTINGS_BUTTON: i32 = 15;
 const RESTART_BUTTON: i32 = 16;
 const CLOSE_BUTTON: i32 = 17;
 const ICON_BUTTON: i32 = 18;
+const ACTIVITIES_BUTTON: i32 = 19;
+const ACTIVITY_STATUS: i32 = 30;
 const DISMISS: usize = 1;
 const TOGGLE: usize = 2;
 const TOGGLE_VISIBILITY: usize = 3;
@@ -68,7 +72,9 @@ const OPEN_SETTINGS: usize = 5;
 const RESTART: usize = 6;
 const CLOSE: usize = 7;
 const TOGGLE_ICON: usize = 8;
+const OPEN_ACTIVITIES: usize = 9;
 const COMMIT_SIZE: usize = 0x100;
+const ACTIVITY_MESSAGE: usize = 0x200;
 const MESSAGE: u32 = WM_APP + 1;
 const TBM_GETPOS: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_USER;
 
@@ -88,12 +94,49 @@ pub(super) enum Event {
     ToggleVisibility,
     /// Показывает питомца из мини-меню трея.
     Reveal,
-    /// Показывает настройки в открытом мини-меню.
+    /// Показывает настройки в открытой панели действий или мини-меню.
     OpenSettings,
+    /// Показывает действия питомца в открытой панели.
+    OpenActivities,
+    /// Передаёт владельцу выбранное действие питомца.
+    Activity(ActivityCommand),
     /// Завершает текущий экземпляр и запрашивает следующий запуск.
     Restart,
     /// Завершает приложение.
     Close,
+}
+
+/// Команда, выбранная на странице действий питомца.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub(super) enum ActivityCommand {
+    /// Кормит питомца листом.
+    Feed = 20,
+    /// Даёт питомцу воду.
+    Drink,
+    /// Укладывает питомца спать.
+    Sleep,
+    /// Запрашивает прыжок на кромку другого окна.
+    WindowJump,
+    /// Начинает игру с бумажным самолётиком.
+    PaperPlane,
+    /// Начинает игру со спрятанным листом.
+    HiddenLeaf,
+}
+
+impl ActivityCommand {
+    fn from_control(id: i32) -> Option<Self> {
+        [
+            Self::Feed,
+            Self::Drink,
+            Self::Sleep,
+            Self::WindowJump,
+            Self::PaperPlane,
+            Self::HiddenLeaf,
+        ]
+        .into_iter()
+        .find(|&command| command as i32 == id)
+    }
 }
 
 /// Владеет открытой панелью и её шрифтами до возвращения на рабочий стол.
@@ -106,7 +149,7 @@ pub(super) struct Panel {
 }
 
 impl Panel {
-    /// Показывает настройки питомца или мини-меню трея в указанной экранной точке.
+    /// Показывает настройки, действия питомца или мини-меню трея в указанной экранной точке.
     ///
     /// # Errors
     ///
@@ -132,11 +175,12 @@ impl Panel {
             if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
                 return Err(last_error("RegisterClassW (settings)"));
             }
-            let dpi = GetDpiForWindow(owner).max(96);
+            let work_area = work_area(cursor);
+            let dpi = fit_dpi(GetDpiForWindow(owner).max(96), work_area);
             let [width, height] = content
                 .dimensions()
                 .map(|pixels| design::scale(pixels, dpi));
-            let origin = position(cursor, width, height);
+            let origin = position(cursor, width, height, work_area);
             let hwnd = CreateWindowExW(
                 WS_EX_CONTROLPARENT | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
                 CLASS,
@@ -154,6 +198,7 @@ impl Panel {
             if hwnd.is_null() {
                 return Err(last_error("CreateWindowExW (settings)"));
             }
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, dpi as isize);
 
             let panel = Self {
                 hwnd,
@@ -191,11 +236,11 @@ impl Panel {
         // SAFETY: Окно и его дочерние элементы принадлежат текущему потоку.
         unsafe {
             let hwnd = self.hwnd;
-            let dpi = GetDpiForWindow(hwnd).max(96);
+            let dpi = design::panel_dpi(hwnd);
             let [width, height] = content
                 .dimensions()
                 .map(|pixels| design::scale(pixels, dpi));
-            let origin = position(self.anchor, width, height);
+            let origin = position(self.anchor, width, height, work_area(self.anchor));
             loop {
                 let child = GetWindow(hwnd, GW_CHILD);
                 if child.is_null() {
@@ -232,8 +277,7 @@ impl Panel {
     /// Возвращает ошибку, если Win32 не позволяет загрузить значок или обновить кнопку.
     pub(super) fn set_icon(&mut self, variant: IconVariant) -> io::Result<()> {
         let hwnd = self.hwnd;
-        // SAFETY: HWND открытой панели принадлежит текущему потоку.
-        let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+        let dpi = design::panel_dpi(hwnd);
         let icon = Icon::load(variant, design::scale(design::ICON_SIZE, dpi))?;
         // SAFETY: Кнопка принадлежит панели, строка статическая, новый значок живёт до закрытия панели или замены.
         unsafe {
@@ -251,6 +295,33 @@ impl Panel {
             InvalidateRect(button, null(), 0);
         }
         self.icon = Some(icon);
+        Ok(())
+    }
+
+    /// Показывает сообщение о выбранной команде, сохраняя фокус на текущем контроле.
+    /// Пустая строка очищает сообщение.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку, если открыта другая страница или Win32 не обновляет подпись.
+    pub(super) fn set_activity_status(&mut self, status: &str) -> io::Result<()> {
+        let text: Vec<u16> = status.encode_utf16().chain([0]).collect();
+        // SAFETY: Подпись принадлежит панели, строка доступна на протяжении SetWindowTextW.
+        unsafe {
+            let label = GetDlgItem(self.hwnd, ACTIVITY_STATUS);
+            if label.is_null() {
+                return Err(io::Error::other("Страница действий питомца не открыта"));
+            }
+            if SetWindowTextW(label, text.as_ptr()) == 0 {
+                return Err(last_error("SetWindowTextW (действие CargoPets)"));
+            }
+            NotifyWinEvent(
+                EVENT_OBJECT_NAMECHANGE,
+                label,
+                OBJID_CLIENT,
+                CHILDID_SELF as i32,
+            );
+        }
         Ok(())
     }
 
@@ -274,10 +345,15 @@ impl Panel {
                 TOGGLE_VISIBILITY => Some(Event::ToggleVisibility),
                 REVEAL => Some(Event::Reveal),
                 OPEN_SETTINGS => Some(Event::OpenSettings),
+                OPEN_ACTIVITIES => Some(Event::OpenActivities),
                 RESTART => Some(Event::Restart),
                 CLOSE => Some(Event::Close),
+                value if value & ACTIVITY_MESSAGE != 0 => {
+                    let id = i32::try_from(value ^ ACTIVITY_MESSAGE).ok()?;
+                    ActivityCommand::from_control(id).map(Event::Activity)
+                }
                 value => {
-                    let percent = value & 0xFF;
+                    let percent = value & !COMMIT_SIZE;
                     if !(Size::MIN_PERCENT as usize..=Size::MAX_PERCENT as usize).contains(&percent)
                     {
                         return None;
@@ -397,7 +473,7 @@ impl Layout {
     }
 }
 
-fn position(cursor: Point, width: i32, height: i32) -> Point {
+fn work_area(cursor: Point) -> Option<RECT> {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..MONITORINFO::default()
@@ -413,10 +489,23 @@ fn position(cursor: Point, width: i32, height: i32) -> Point {
         );
         GetMonitorInfoW(monitor, &mut info) != 0
     };
-    if !exists {
+    exists.then_some(info.rcWork)
+}
+
+fn fit_dpi(dpi: u32, area: Option<RECT>) -> u32 {
+    let Some(area) = area else {
+        return dpi;
+    };
+    let [width, height] = Content::MAX_DIMENSIONS;
+    let fit = |available: i32, extent: i64| (i64::from(available) * 96 / extent).max(1) as u32;
+    dpi.min(fit(area.right - area.left, i64::from(width)))
+        .min(fit(area.bottom - area.top, i64::from(height)))
+}
+
+fn position(cursor: Point, width: i32, height: i32, area: Option<RECT>) -> Point {
+    let Some(area) = area else {
         return cursor;
-    }
-    let area = info.rcWork;
+    };
     Point::new(
         (cursor.x + 8).min(area.right - width).max(area.left),
         (cursor.y + 8).min(area.bottom - height).max(area.top),
@@ -491,9 +580,21 @@ unsafe extern "system" fn panel_proc(
                 VISIBILITY => post(hwnd, TOGGLE_VISIBILITY),
                 OPEN_BUTTON => post(hwnd, REVEAL),
                 SETTINGS_BUTTON => post(hwnd, OPEN_SETTINGS),
+                ACTIVITIES_BUTTON => post(hwnd, OPEN_ACTIVITIES),
                 RESTART_BUTTON => post(hwnd, RESTART),
                 CLOSE_BUTTON => post(hwnd, CLOSE),
-                _ => {}
+                id => {
+                    let control = lparam as HWND;
+                    // SAFETY: Оконная процедура проверяет код и дочерний HWND на потоке окна.
+                    if ActivityCommand::from_control(id).is_some()
+                        && !control.is_null()
+                        && unsafe {
+                            control == GetDlgItem(hwnd, id) && IsWindowEnabled(control) != 0
+                        }
+                    {
+                        post(hwnd, ACTIVITY_MESSAGE | id as usize);
+                    }
+                }
             }
             0
         }
@@ -539,14 +640,14 @@ unsafe extern "system" fn panel_proc(
 mod tests {
     use super::*;
     use windows_sys::Win32::UI::{
-        Input::KeyboardAndMouse::{GetFocus, VK_SPACE, VK_TAB},
+        Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, VK_SPACE, VK_TAB},
         WindowsAndMessaging::{
-            BM_CLICK, GetWindowTextW, PM_REMOVE, PeekMessageW, WM_GETICON, WM_KEYUP,
+            BM_CLICK, FindWindowExW, GetWindowRect, GetWindowTextW, PM_REMOVE, PeekMessageW,
+            WM_GETICON, WM_KEYUP,
         },
     };
 
-    #[test]
-    fn icon_button_accepts_click_and_keyboard_without_losing_focus_on_update() {
+    fn test_owner() -> super::super::Window {
         // SAFETY: Тестовый владелец создаётся на текущем потоке и освобождается после панели.
         let owner = super::super::Window(unsafe {
             CreateWindowExW(
@@ -565,14 +666,215 @@ mod tests {
             )
         });
         assert!(!owner.0.is_null());
+        owner
+    }
+
+    fn test_settings() -> Content {
+        Content::Settings {
+            size: Size::NORMAL,
+            autostart: Some(false),
+            visible: true,
+        }
+    }
+
+    #[test]
+    fn settings_exposes_activities_to_mouse_and_keyboard() {
+        let owner = test_owner();
+        let panel = Panel::open(
+            owner.0,
+            Point::new(0, 0),
+            test_settings(),
+            IconVariant::Amber,
+        )
+        .unwrap();
+
+        // SAFETY: Все окна и сообщения принадлежат текущему потоку.
+        unsafe {
+            let activities = FindWindowExW(panel.hwnd, null_mut(), w!("BUTTON"), w!("Действия"));
+            assert!(
+                !activities.is_null(),
+                "settings must expose the activities button"
+            );
+            for _ in 0..5 {
+                if GetFocus() == activities {
+                    break;
+                }
+                assert!(panel.handle_navigation(&MSG {
+                    hwnd: GetFocus(),
+                    message: WM_KEYDOWN,
+                    wParam: VK_TAB as WPARAM,
+                    ..MSG::default()
+                }));
+            }
+            assert_eq!(GetFocus(), activities);
+            SendMessageW(activities, WM_KEYDOWN, VK_SPACE as WPARAM, 0);
+            SendMessageW(activities, WM_KEYUP, VK_SPACE as WPARAM, 0);
+            let mut queued = MSG::default();
+            assert_ne!(
+                PeekMessageW(&mut queued, owner.0, MESSAGE, MESSAGE, PM_REMOVE),
+                0
+            );
+            assert!(matches!(panel.event(&queued), Some(Event::OpenActivities)));
+
+            SendMessageW(activities, BM_CLICK, 0, 0);
+            assert_ne!(
+                PeekMessageW(&mut queued, owner.0, MESSAGE, MESSAGE, PM_REMOVE),
+                0
+            );
+            assert!(matches!(panel.event(&queued), Some(Event::OpenActivities)));
+        }
+    }
+
+    #[test]
+    fn activities_controls_route_each_command_and_return_to_settings() {
+        let owner = test_owner();
+        let panel = Panel::open(
+            owner.0,
+            Point::new(0, 0),
+            test_settings(),
+            IconVariant::Amber,
+        )
+        .unwrap();
+        panel
+            .replace(Content::Activities, IconVariant::Amber)
+            .unwrap();
+        // SAFETY: Элементы, очередь и активное окно принадлежат текущему потоку.
+        unsafe {
+            assert_eq!(GetActiveWindow(), panel.hwnd);
+            let feed = FindWindowExW(panel.hwnd, null_mut(), w!("BUTTON"), w!("Покормить"));
+            assert!(!feed.is_null());
+            assert_eq!(GetFocus(), feed);
+            assert!(panel.handle_navigation(&MSG {
+                hwnd: feed,
+                message: WM_KEYDOWN,
+                wParam: VK_TAB as WPARAM,
+                ..MSG::default()
+            }));
+            let drink = FindWindowExW(panel.hwnd, null_mut(), w!("BUTTON"), w!("Дать воды"));
+            assert_eq!(GetFocus(), drink);
+            SendMessageW(drink, WM_KEYDOWN, VK_SPACE as WPARAM, 0);
+            SendMessageW(drink, WM_KEYUP, VK_SPACE as WPARAM, 0);
+            let mut queued = MSG::default();
+            assert_ne!(
+                PeekMessageW(&mut queued, owner.0, MESSAGE, MESSAGE, PM_REMOVE),
+                0
+            );
+            assert!(matches!(
+                panel.event(&queued),
+                Some(Event::Activity(ActivityCommand::Drink))
+            ));
+
+            for (title, expected) in [
+                (w!("Покормить"), ActivityCommand::Feed),
+                (w!("Дать воды"), ActivityCommand::Drink),
+                (w!("Уложить спать"), ActivityCommand::Sleep),
+                (w!("Прыжок между окнами"), ActivityCommand::WindowJump),
+                (w!("Самолётик"), ActivityCommand::PaperPlane),
+                (w!("Спрятанный лист"), ActivityCommand::HiddenLeaf),
+            ] {
+                let button = FindWindowExW(panel.hwnd, null_mut(), w!("BUTTON"), title);
+                assert!(!button.is_null());
+                SendMessageW(button, BM_CLICK, 0, 0);
+                assert_ne!(
+                    PeekMessageW(&mut queued, owner.0, MESSAGE, MESSAGE, PM_REMOVE),
+                    0
+                );
+                assert!(
+                    matches!(panel.event(&queued), Some(Event::Activity(command)) if command == expected)
+                );
+            }
+
+            let back = FindWindowExW(panel.hwnd, null_mut(), w!("BUTTON"), w!("Настройки"));
+            assert!(!back.is_null());
+            SendMessageW(back, BM_CLICK, 0, 0);
+            assert_ne!(
+                PeekMessageW(&mut queued, owner.0, MESSAGE, MESSAGE, PM_REMOVE),
+                0
+            );
+            assert!(matches!(panel.event(&queued), Some(Event::OpenSettings)));
+
+            let escape = MSG {
+                hwnd: GetFocus(),
+                message: WM_KEYDOWN,
+                wParam: VK_ESCAPE as WPARAM,
+                ..MSG::default()
+            };
+            assert!(matches!(panel.event(&escape), Some(Event::Dismiss)));
+            panel.replace(test_settings(), IconVariant::Amber).unwrap();
+            assert_eq!(GetFocus(), GetDlgItem(panel.hwnd, SLIDER));
+        }
+    }
+
+    #[test]
+    fn replacing_tray_with_activities_fits_the_work_area() {
+        let owner = test_owner();
+        let mut monitor = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..MONITORINFO::default()
+        };
+        // SAFETY: Буфер мониторных данных доступен для записи.
+        unsafe {
+            let primary = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTONEAREST);
+            assert_ne!(GetMonitorInfoW(primary, &mut monitor), 0);
+        }
+        let area = monitor.rcWork;
+        let panel = Panel::open(
+            owner.0,
+            Point::new(area.right - 1, area.bottom - 1),
+            Content::Tray { visible: true },
+            IconVariant::Amber,
+        )
+        .unwrap();
+        panel
+            .replace(Content::Activities, IconVariant::Amber)
+            .unwrap();
+        // SAFETY: Все окна и очередь принадлежат текущему потоку, RECT доступен для записи.
+        unsafe {
+            let mut bounds = RECT::default();
+            assert_ne!(GetWindowRect(panel.hwnd, &mut bounds), 0);
+            assert!(bounds.left >= area.left && bounds.top >= area.top);
+            assert!(bounds.right <= area.right && bounds.bottom <= area.bottom);
+        }
+    }
+
+    #[test]
+    fn activity_status_updates_the_visible_panel_without_moving_focus() {
+        let owner = test_owner();
         let mut panel = Panel::open(
             owner.0,
             Point::new(0, 0),
-            Content::Settings {
-                size: Size::NORMAL,
-                autostart: Some(false),
-                visible: true,
-            },
+            Content::Activities,
+            IconVariant::Amber,
+        )
+        .unwrap();
+        // SAFETY: Фокус и текст дочернего элемента читаются на текущем потоке.
+        unsafe {
+            let focus = GetFocus();
+            panel.set_activity_status("Нет доступного окна").unwrap();
+            assert_eq!(GetFocus(), focus);
+            let status = FindWindowExW(
+                panel.hwnd,
+                null_mut(),
+                w!("STATIC"),
+                w!("Нет доступного окна"),
+            );
+            assert!(!status.is_null());
+            panel.set_activity_status("").unwrap();
+            let mut text = [0; 32];
+            assert_eq!(
+                GetWindowTextW(status, text.as_mut_ptr(), text.len() as i32),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn icon_button_accepts_click_and_keyboard_without_losing_focus_on_update() {
+        let owner = test_owner();
+        let mut panel = Panel::open(
+            owner.0,
+            Point::new(0, 0),
+            test_settings(),
             IconVariant::Amber,
         )
         .unwrap();
