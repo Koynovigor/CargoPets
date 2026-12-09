@@ -16,12 +16,17 @@ use windows_sys::{
     core::PCWSTR,
 };
 
-use crate::{pet::Size, text::resource, windows::brand::IconVariant};
+use crate::{
+    pet::Size,
+    text::resource,
+    windows::{brand::IconVariant, update::Status as UpdateStatus},
+};
 
 use super::{
-    ACTIVITIES_BUTTON, ACTIVITY_STATUS, AUTOSTART, ActivityCommand, CLOSE_BUTTON, ICON_BUTTON,
-    Layout, OPEN_BUTTON, RESTART_BUTTON, SETTINGS_BUTTON, SLIDER, VALUE, VISIBILITY, design,
-    icon_button_text, last_error, set_value,
+    ACTIVITIES_BUTTON, ACTIVITY_STATUS, AUTOSTART, ActivityCommand, CLOSE_BUTTON,
+    DISMISS_UPDATE_BUTTON, ICON_BUTTON, Layout, OPEN_BUTTON, PRIMARY_UPDATE_BUTTON, RESTART_BUTTON,
+    SETTINGS_BUTTON, SLIDER, UPDATE_BUTTON, VALUE, VISIBILITY, design, icon_button_text,
+    last_error, set_value, update_button_enabled, update_button_text,
 };
 
 const EDGE: i32 = 14;
@@ -65,6 +70,7 @@ pub(super) struct PageSizes {
     activities: PageSize,
     settings: PageSize,
     tray: PageSize,
+    update_notice: PageSize,
     status_height: i32,
 }
 
@@ -144,6 +150,16 @@ impl PageSizes {
                 .unwrap_or(0)
                 + 8;
             let size_label = resource!(PET_SIZE);
+            let update_label = longest(
+                &[
+                    UpdateStatus::Check,
+                    UpdateStatus::Checking,
+                    UpdateStatus::Current,
+                    UpdateStatus::Available,
+                    UpdateStatus::Downloading,
+                ]
+                .map(update_button_text),
+            );
             let mut settings = page(
                 resource!(SETTINGS),
                 Some(resource!(NAV_ACTIVITIES)),
@@ -158,6 +174,7 @@ impl PageSizes {
                         resource!(AUTOSTART_DISABLED),
                     ]),
                     longest(&[resource!(SHOW), resource!(HIDE)]),
+                    update_label,
                 ],
                 measure.width(labels, size_label) + 2 * EDGE + value_width + GAP,
             );
@@ -191,6 +208,12 @@ impl PageSizes {
             Ok(Self {
                 activities,
                 settings,
+                update_notice: page(
+                    resource!(UPDATE_NOTICE),
+                    None,
+                    &[update_label, resource!(CLOSE)],
+                    0,
+                ),
                 tray: page(
                     resource!(APP_NAME),
                     None,
@@ -219,6 +242,7 @@ impl PageSizes {
         match content {
             Content::Settings { .. } => self.settings,
             Content::Activities => self.activities,
+            Content::UpdateNotice => self.update_notice,
             Content::Tray { .. } => self.tray,
         }
     }
@@ -230,6 +254,7 @@ impl PageSizes {
             [width, height + self.status_height],
             self.settings.dimensions,
             self.tray.dimensions,
+            self.update_notice.dimensions,
         ];
         [0, 1].map(|axis| sizes.into_iter().map(|size| size[axis]).max().unwrap_or(1))
     }
@@ -245,9 +270,13 @@ pub(in crate::windows) enum Content {
         autostart: Option<bool>,
         /// Видимость питомца на рабочем столе.
         visible: bool,
+        /// Состояние проверки или скачивания обновления.
+        update: UpdateStatus,
     },
     /// Действия питомца и игры.
     Activities,
+    /// Реплика питомца о новой версии с кнопкой обновления.
+    UpdateNotice,
     /// Действия над приложением из области уведомлений.
     Tray {
         /// Доступность действия «Скрыть».
@@ -261,6 +290,7 @@ impl Content {
         match self {
             Self::Settings { .. } => resource!(wide TITLE_SETTINGS),
             Self::Activities => resource!(wide TITLE_ACTIVITIES),
+            Self::UpdateNotice => resource!(wide UPDATE_NOTICE),
             Self::Tray { .. } => resource!(wide TITLE_TRAY),
         }
     }
@@ -277,8 +307,10 @@ impl Content {
                 size,
                 autostart,
                 visible,
-            } => settings(layout, page, size, autostart, visible, variant),
+                update,
+            } => settings(layout, page, size, autostart, visible, update, variant),
             Self::Activities => activities(layout, page),
+            Self::UpdateNotice => update_notice(layout, page),
             Self::Tray { visible } => tray_actions(layout, page, visible),
         }
     }
@@ -320,6 +352,7 @@ fn settings(
     size: Size,
     autostart: Option<bool>,
     visible: bool,
+    update: UpdateStatus,
     variant: IconVariant,
 ) -> io::Result<HWND> {
     let width = page.dimensions[0];
@@ -365,6 +398,15 @@ fn settings(
         (icon_button_text(variant), ICON_BUTTON, 0),
         (autostart_label, AUTOSTART, style),
         (visibility, VISIBILITY, 0),
+        (
+            update_button_text(update),
+            UPDATE_BUTTON,
+            if update_button_enabled(update) {
+                0
+            } else {
+                WS_DISABLED
+            },
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -381,6 +423,18 @@ fn settings(
     }
     set_value(layout.parent, size.percent());
     Ok(slider)
+}
+
+fn update_notice(layout: &Layout, page: PageSize) -> io::Result<HWND> {
+    header(layout, page, resource!(UPDATE_NOTICE), None)?;
+    let update = layout.button(
+        resource!(UPDATE_AVAILABLE),
+        PRIMARY_UPDATE_BUTTON,
+        0,
+        row(page, 0),
+    )?;
+    layout.button(resource!(CLOSE), DISMISS_UPDATE_BUTTON, 0, row(page, 1))?;
+    Ok(update)
 }
 
 fn activities(layout: &Layout, page: PageSize) -> io::Result<HWND> {

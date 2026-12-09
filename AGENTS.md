@@ -86,8 +86,15 @@ These instructions apply throughout CargoPets.
 
 ## Windows installation
 
+- Publish the Windows x64 graphical installer and ZIP through the [release workflow](docs/releases.md) on `vA.B.C` tags.
+  Keep the setup asset name aligned with the README download URL and verify installation, updates, and graphical uninstall before publication.
+  Derive the published executable and installer versions from the tag and verify the Windows version resources before publishing.
 - Keep installation per user, with the application in a stable location and a shortcut in the system-provided desktop directory.
+  Keep graphical updates of registered installations in their existing directories and verify that a different requested path cannot leave a second registered copy behind.
   Embed the shared icon in the executable and verify installation, updates, and shortcut launch in disposable directories.
+- Check for app updates once per launch and on demand through the published release of the official repository.
+  Verify the selected installer against release metadata before execution, and apply it only after the running copy closes.
+  Update the launched copy in place and preserve the registration of any separately installed copy.
 
 ## Documentation ownership
 

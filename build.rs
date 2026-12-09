@@ -11,13 +11,52 @@ fn main() -> std::io::Result<()> {
     println!("cargo:rerun-if-changed={purple}");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        winresource::WindowsResource::new()
-            .set_icon(amber)
-            .set_icon_with_id(purple, "2")
-            .compile()?;
+        let mut resource = winresource::WindowsResource::new();
+        resource.set_icon(amber).set_icon_with_id(purple, "2");
+        const RELEASE_VERSION: &str = "CARGOPETS_RELEASE_VERSION";
+        println!("cargo:rerun-if-env-changed={RELEASE_VERSION}");
+        match env::var(RELEASE_VERSION) {
+            Ok(version) => {
+                let number = windows_version(&version)?;
+                println!("cargo:rustc-env=CARGOPETS_APP_VERSION={version}");
+                resource
+                    .set("FileVersion", &version)
+                    .set("ProductVersion", &version)
+                    .set_version_info(winresource::VersionInfo::FILEVERSION, number)
+                    .set_version_info(winresource::VersionInfo::PRODUCTVERSION, number);
+            }
+            Err(env::VarError::NotPresent) => {
+                println!(
+                    "cargo:rustc-env=CARGOPETS_APP_VERSION={}",
+                    env!("CARGO_PKG_VERSION")
+                );
+            }
+            Err(error) => return Err(io::Error::other(format!("{RELEASE_VERSION}: {error}"))),
+        }
+        resource.compile()?;
     }
 
     Ok(())
+}
+
+fn windows_version(version: &str) -> io::Result<u64> {
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("CARGOPETS_RELEASE_VERSION: {version:?} (A.B.C, 0..=65535)"),
+        )
+    };
+    let mut parts = version.splitn(3, '.');
+    let mut number = 0;
+    for shift in [48, 32, 16] {
+        let part = parts.next().ok_or_else(&invalid)?;
+        let value = part.parse::<u16>().map_err(|_| invalid())?;
+        if !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(invalid());
+        }
+        number |= u64::from(value) << shift;
+    }
+    Ok(number)
 }
 
 fn embed_text() -> io::Result<()> {

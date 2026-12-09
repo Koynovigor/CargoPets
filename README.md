@@ -5,33 +5,22 @@ CargoPets — интерактивный настольный питомец д�
 
 **Только для личного некоммерческого использования.** [Условия лицензии](LICENSE)
 
-![Жираф CargoPets в позе покоя](assets/cat/idle.png)
+<img alt="CargoPets" height="248" src="assets/brand/cargopets-amber.png" width="248"/>
 
 ## Установка
 
 CargoPets работает на **Windows 11** и **Windows 10 версии 1703 и новее**.
 
-Сейчас CargoPets устанавливается из исходников.
+[![Скачать установщик CargoPets для Windows x64](https://img.shields.io/badge/Скачать-CargoPets%20для%20Windows%20x64-2767C7?style=for-the-badge)](https://github.com/Koynovigor/CargoPets/releases/latest/download/CargoPets-Setup-x64.exe)
 
-1. Установите стабильный Rust, Visual Studio C++ Build Tools для x64/x86 и Windows SDK. [Установка Rust](https://rust-lang.org/tools/install/) · [Требования MSVC](https://rust-lang.github.io/rustup/installation/windows-msvc.html)
-2. Скачайте исходники через **Code → Download ZIP**, распакуйте архив и откройте PowerShell в папке с `Cargo.toml`.
-3. Соберите приложение и запустите установщик.
-
-   ```powershell
-   cargo +stable build --release --locked
-   .\Install-CargoPets.ps1 -ExecutablePath .\target\release\CargoPets.exe
-   ```
-
-[Установщик](Install-CargoPets.ps1) копирует приложение в `%LOCALAPPDATA%\Programs\CargoPets` и создаёт ярлык **CargoPets** на рабочем столе текущего пользователя.
-Запустите питомца через этот ярлык.
-Для запуска без установки откройте собранный `target/release/CargoPets.exe`.
+Для запуска без установки распакуйте ZIP и откройте `CargoPets.exe`. [Последний релиз](https://github.com/Koynovigor/CargoPets/releases/latest)
 
 ## Лицензия
 
 CargoPets можно скачивать, собирать и запускать только для личных некоммерческих целей.
 Менять код можно исключительно для собственного локального использования.
 Коммерческое использование и распространение исходных или изменённых копий запрещены.
-Полные условия на английском приведены в файле [LICENSE](LICENSE).
+Полные условия приведены в файле [LICENSE](LICENSE).
 
 ## Управление
 
@@ -79,8 +68,16 @@ CargoPets можно скачивать, собирать и запускать 
 
 ## Обновление и удаление
 
-Для обновления закройте CargoPets через меню у часов, соберите новую версию и повторите команду установки.
-Для удаления отключите автозапуск, закройте приложение, удалите ярлык и папку `%LOCALAPPDATA%\Programs\CargoPets`.
+При каждом запуске CargoPets сравнивает свою версию с тегом последнего опубликованного релиза на GitHub.
+Если вышла новая версия, питомец покажет реплику с кнопкой **«Обновить»**.
+В настройках можно запустить проверку снова.
+Кнопка покажет **«Обновлений нет»** или **«Обновить»**.
+По нажатию **«Обновить»** CargoPets скачает и проверит установщик, обновится в своей папке и снова запустится.
+Так обновляется и копия `CargoPets.exe`, запущенная из распакованного ZIP.
+
+Для ручного обновления установленного приложения закройте CargoPets через меню у часов и запустите установщик из последнего релиза.
+Чтобы удалить CargoPets, закройте его и выберите **Удалить** в списке установленных приложений Windows.
+Если вы установили CargoPets через PowerShell, отключите автозапуск, закройте приложение, затем удалите ярлык и папку `%LOCALAPPDATA%\Programs\CargoPets`.
 
 ## Обратная связь
 
@@ -90,30 +87,3 @@ CargoPets можно скачивать, собирать и запускать 
 ## Разработка
 
 CargoPets написан на Rust 2024 и использует Win32 для окна, ввода и области уведомлений.
-Запустите отладочную сборку из корня репозитория.
-
-```powershell
-cargo +stable run --locked
-```
-
-Установите инструменты форматирования и анализа, если их ещё нет.
-
-```powershell
-rustup component add --toolchain stable rustfmt clippy
-```
-
-### Проверки
-
-```powershell
-cargo +stable fmt --all -- --check
-cargo +stable clippy --locked --all-targets -- -D warnings
-cargo +stable test --locked
-cargo +stable doc --locked --no-deps --document-private-items
-```
-
-- [Архитектура и контракты модулей](src/README.md)
-- [Каталог строк и добавление перевода](docs/localization.md)
-- [Каталог кадров и подготовка нового персонажа](docs/animation-assets.md)
-- [Политика тестирования](docs/testing.md)
-- [Правила репозитория](AGENTS.md) и [план текущей задачи](PLAN.md)
-- [Ведение задачи](docs/agent-workflows/codex-milestone-workflow.md), [проверки](docs/agent-workflows/codex-validation-workflow.md) и [правила документации](docs/agent-workflows/codex-documentation-rules.md)

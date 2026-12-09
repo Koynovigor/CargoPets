@@ -25,20 +25,20 @@ use windows_sys::{
                 NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, TB_ENDTRACK,
             },
             HiDpi::GetDpiForWindow,
-            Input::KeyboardAndMouse::{IsWindowEnabled, SetFocus, VK_ESCAPE},
+            Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled, SetFocus, VK_ESCAPE},
             WindowsAndMessaging::{
                 BN_CLICKED, BS_OWNERDRAW, CHILDID_SELF, CS_DROPSHADOW, CreateWindowExW,
                 DefWindowProcW, DestroyWindow, EVENT_OBJECT_NAMECHANGE, GW_CHILD, GW_OWNER,
                 GWLP_USERDATA, GetDlgCtrlID, GetDlgItem, GetWindow, ICON_SMALL, IDC_ARROW, IsChild,
                 IsDialogMessageW, KillTimer, LWA_ALPHA, LoadCursorW, MSG, OBJID_CLIENT,
-                PostMessageW, RegisterClassW, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
-                SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer,
-                SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, WA_INACTIVE,
-                WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_DRAWITEM,
-                WM_HSCROLL, WM_KEYDOWN, WM_NOTIFY, WM_PAINT, WM_PRINTCLIENT, WM_SETFONT,
-                WM_SETICON, WM_SETREDRAW, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN,
-                WS_EX_CONTROLPARENT, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-                WS_VISIBLE,
+                PostMessageW, RegisterClassW, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+                SWP_NOMOVE, SWP_NOZORDER, SendMessageW, SetForegroundWindow,
+                SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos,
+                SetWindowTextW, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND,
+                WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_HSCROLL, WM_KEYDOWN, WM_NOTIFY, WM_PAINT,
+                WM_PRINTCLIENT, WM_SETFONT, WM_SETICON, WM_SETREDRAW, WM_TIMER, WNDCLASSW,
+                WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+                WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
             },
         },
     },
@@ -55,6 +55,7 @@ use super::{
     brand::{Icon, IconVariant},
     last_error,
     popup::{Placement, Preference, TAIL, frame_bounds, frame_center, work_area},
+    update::Status as UpdateStatus,
 };
 
 pub(super) use contents::Content;
@@ -72,6 +73,9 @@ const CLOSE_BUTTON: i32 = 17;
 const ICON_BUTTON: i32 = 18;
 const ACTIVITIES_BUTTON: i32 = 19;
 const ACTIVITY_STATUS: i32 = 30;
+const UPDATE_BUTTON: i32 = 31;
+const DISMISS_UPDATE_BUTTON: i32 = 32;
+const PRIMARY_UPDATE_BUTTON: i32 = 33;
 const DISMISS: usize = 1;
 const TOGGLE: usize = 2;
 const TOGGLE_VISIBILITY: usize = 3;
@@ -81,6 +85,7 @@ const RESTART: usize = 6;
 const CLOSE: usize = 7;
 const TOGGLE_ICON: usize = 8;
 const OPEN_ACTIVITIES: usize = 9;
+const UPDATE: usize = 10;
 const COMMIT_SIZE: usize = 0x100;
 const ACTIVITY_MESSAGE: usize = 0x200;
 const MESSAGE: u32 = WM_APP + 1;
@@ -101,6 +106,8 @@ pub(super) enum Event {
     ToggleAutostart,
     /// Переключает цвет значка приложения.
     ToggleIcon,
+    /// Проверяет релиз или запускает обновление приложения.
+    Update,
     /// Показывает или скрывает питомца в рабочей области.
     ToggleVisibility,
     /// Показывает питомца из мини-меню трея.
@@ -265,6 +272,19 @@ impl Panel {
         Self::open_anchored(owner, Anchor::Pet(frame), Content::Activities, variant)
     }
 
+    /// Показывает реплику о новой версии с кнопкой обновления без смены активного окна.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку, если реплика не помещается или Win32 не создаёт её ресурсы.
+    pub(super) fn open_update_notice(
+        owner: HWND,
+        frame: Frame,
+        variant: IconVariant,
+    ) -> io::Result<Self> {
+        Self::open_anchored(owner, Anchor::Pet(frame), Content::UpdateNotice, variant)
+    }
+
     fn open_anchored(
         owner: HWND,
         anchor: Anchor,
@@ -272,6 +292,7 @@ impl Panel {
         variant: IconVariant,
     ) -> io::Result<Self> {
         prepare_controls(&content)?;
+        let activate = !matches!(content, Content::UpdateNotice);
         let pages = PageSizes::measure()?;
         let page = pages.page(&content);
         // SAFETY: Инициализация и создание окна выполняются на одном GUI-потоке.
@@ -351,9 +372,13 @@ impl Panel {
                 );
             }
             let focus = content.install(&panel.layout(instance, dpi), page, variant)?;
-            ShowWindow(hwnd, SW_SHOW);
-            SetForegroundWindow(hwnd);
-            SetFocus(focus);
+            if activate {
+                ShowWindow(hwnd, SW_SHOW);
+                SetForegroundWindow(hwnd);
+                SetFocus(focus);
+            } else {
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
             panel.begin_page_fade();
             Ok(panel)
         }
@@ -561,6 +586,36 @@ impl Panel {
         Ok(())
     }
 
+    /// Синхронизирует подпись и доступность кнопки, если она есть на открытой странице.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку, если Win32 не обновляет подпись кнопки.
+    pub(super) fn set_update_status(&self, status: UpdateStatus) -> io::Result<()> {
+        // SAFETY: Контрол принадлежит панели на текущем потоке, строка живёт до конца вызова.
+        unsafe {
+            let mut button = GetDlgItem(self.hwnd, UPDATE_BUTTON);
+            if button.is_null() {
+                button = GetDlgItem(self.hwnd, PRIMARY_UPDATE_BUTTON);
+            }
+            if button.is_null() {
+                return Ok(());
+            }
+            if SetWindowTextW(button, wide(update_button_text(status)).as_ptr()) == 0 {
+                return Err(last_error(resource!(ERROR_PANEL_UPDATE)));
+            }
+            EnableWindow(button, i32::from(update_button_enabled(status)));
+            InvalidateRect(button, null(), 0);
+            NotifyWinEvent(
+                EVENT_OBJECT_NAMECHANGE,
+                button,
+                OBJID_CLIENT,
+                CHILDID_SELF as i32,
+            );
+        }
+        Ok(())
+    }
+
     /// Показывает сообщение о выбранной команде, сохраняя фокус на текущем контроле.
     /// Пустая строка очищает сообщение.
     ///
@@ -634,6 +689,7 @@ impl Panel {
                 DISMISS => Some(Event::Dismiss),
                 TOGGLE => Some(Event::ToggleAutostart),
                 TOGGLE_ICON => Some(Event::ToggleIcon),
+                UPDATE => Some(Event::Update),
                 TOGGLE_VISIBILITY => Some(Event::ToggleVisibility),
                 REVEAL => Some(Event::Reveal),
                 OPEN_SETTINGS => Some(Event::OpenSettings),
@@ -791,6 +847,20 @@ fn icon_button_text(variant: IconVariant) -> &'static str {
     }
 }
 
+fn update_button_text(status: UpdateStatus) -> &'static str {
+    match status {
+        UpdateStatus::Check => resource!(UPDATE_CHECK),
+        UpdateStatus::Checking => resource!(UPDATE_CHECKING),
+        UpdateStatus::Current => resource!(UPDATE_CURRENT),
+        UpdateStatus::Available => resource!(UPDATE_AVAILABLE),
+        UpdateStatus::Downloading => resource!(UPDATE_DOWNLOADING),
+    }
+}
+
+fn update_button_enabled(status: UpdateStatus) -> bool {
+    !matches!(status, UpdateStatus::Checking | UpdateStatus::Downloading)
+}
+
 fn page_opacity(elapsed: Duration) -> u8 {
     let progress = elapsed.min(PAGE_FADE_DURATION).as_millis();
     let range = u128::from(u8::MAX - PAGE_FADE_START);
@@ -849,6 +919,8 @@ unsafe extern "system" fn panel_proc(
             match (wparam & 0xFFFF) as i32 {
                 AUTOSTART => post(hwnd, TOGGLE),
                 ICON_BUTTON => post(hwnd, TOGGLE_ICON),
+                UPDATE_BUTTON | PRIMARY_UPDATE_BUTTON => post(hwnd, UPDATE),
+                DISMISS_UPDATE_BUTTON => post(hwnd, DISMISS),
                 VISIBILITY => post(hwnd, TOGGLE_VISIBILITY),
                 OPEN_BUTTON => post(hwnd, REVEAL),
                 SETTINGS_BUTTON => post(hwnd, OPEN_SETTINGS),
@@ -892,7 +964,8 @@ unsafe extern "system" fn panel_proc(
         }
         WM_DRAWITEM if lparam != 0 => {
             // SAFETY: Win32 передаёт действительный DRAWITEMSTRUCT на время оконного вызова.
-            design::paint_button(unsafe { &*(lparam as *const DRAWITEMSTRUCT) });
+            let item = unsafe { &*(lparam as *const DRAWITEMSTRUCT) };
+            design::paint_button(item, item.CtlID == PRIMARY_UPDATE_BUTTON as u32);
             1
         }
         WM_NOTIFY if lparam != 0 => {
@@ -912,7 +985,7 @@ unsafe extern "system" fn panel_proc(
 mod tests {
     use super::*;
     use windows_sys::Win32::UI::{
-        Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, VK_SPACE, VK_TAB},
+        Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, SetActiveWindow, VK_SPACE, VK_TAB},
         WindowsAndMessaging::{
             BM_CLICK, FindWindowExW, GetLayeredWindowAttributes, GetWindowRect, GetWindowTextW,
             IsWindowVisible, PM_REMOVE, PeekMessageW, WM_GETICON, WM_KEYUP,
@@ -946,6 +1019,109 @@ mod tests {
             size: Size::NORMAL,
             autostart: Some(false),
             visible: true,
+            update: UpdateStatus::Check,
+        }
+    }
+
+    #[test]
+    fn settings_exposes_the_update_button() {
+        let owner = test_owner();
+        let panel = Panel::open(
+            owner.0,
+            Point::new(0, 0),
+            test_settings(),
+            IconVariant::Amber,
+        )
+        .unwrap();
+
+        // SAFETY: Окна настроек и сообщения принадлежат текущему потоку.
+        unsafe {
+            let button = FindWindowExW(
+                panel.hwnd,
+                null_mut(),
+                w!("BUTTON"),
+                w!("Проверить обновление"),
+            );
+            assert!(!button.is_null());
+            for _ in 0..6 {
+                if GetFocus() == button {
+                    break;
+                }
+                assert!(panel.handle_navigation(&MSG {
+                    hwnd: GetFocus(),
+                    message: WM_KEYDOWN,
+                    wParam: VK_TAB as WPARAM,
+                    ..MSG::default()
+                }));
+            }
+            assert_eq!(GetFocus(), button);
+            SendMessageW(button, WM_KEYDOWN, VK_SPACE as WPARAM, 0);
+            SendMessageW(button, WM_KEYUP, VK_SPACE as WPARAM, 0);
+            let mut queued = MSG::default();
+            assert_ne!(
+                PeekMessageW(&mut queued, owner.0, MESSAGE, MESSAGE, PM_REMOVE),
+                0
+            );
+            assert!(matches!(panel.event(&queued), Some(Event::Update)));
+
+            panel.set_update_status(UpdateStatus::Checking).unwrap();
+            assert_eq!(IsWindowEnabled(button), 0);
+            panel.set_update_status(UpdateStatus::Current).unwrap();
+            assert_eq!(
+                FindWindowExW(panel.hwnd, null_mut(), w!("BUTTON"), w!("Обновлений нет")),
+                button
+            );
+            assert_ne!(IsWindowEnabled(button), 0);
+            panel.set_update_status(UpdateStatus::Available).unwrap();
+            assert_eq!(
+                FindWindowExW(panel.hwnd, null_mut(), w!("BUTTON"), w!("Обновить")),
+                button
+            );
+            SendMessageW(button, BM_CLICK, 0, 0);
+            assert_ne!(
+                PeekMessageW(&mut queued, owner.0, MESSAGE, MESSAGE, PM_REMOVE),
+                0
+            );
+            assert!(matches!(panel.event(&queued), Some(Event::Update)));
+        }
+    }
+
+    #[test]
+    fn pet_announces_an_update_without_stealing_focus_and_accepts_a_click() {
+        let owner = test_owner();
+        // SAFETY: Тестовое окно принадлежит текущему потоку.
+        let active_before = unsafe { GetActiveWindow() };
+        let frame = Frame {
+            origin: Point::new(250, 250),
+            size: Size::NORMAL,
+            pose: crate::pet::Pose::Idle,
+            mirrored: false,
+        };
+        let notice = Panel::open_update_notice(owner.0, frame, IconVariant::Amber).unwrap();
+
+        // SAFETY: Все окна и сообщения принадлежат текущему потоку.
+        unsafe {
+            assert_eq!(GetActiveWindow(), active_before);
+            assert_ne!(IsWindowVisible(notice.hwnd), 0);
+            assert!(
+                !FindWindowExW(
+                    notice.hwnd,
+                    null_mut(),
+                    w!("STATIC"),
+                    w!("Вышла новая версия\nОбнови меня!")
+                )
+                .is_null()
+            );
+            let update = FindWindowExW(notice.hwnd, null_mut(), w!("BUTTON"), w!("Обновить"));
+            assert!(!update.is_null());
+            SetActiveWindow(notice.hwnd);
+            SendMessageW(update, BM_CLICK, 0, 0);
+            let mut queued = MSG::default();
+            assert_ne!(
+                PeekMessageW(&mut queued, owner.0, MESSAGE, MESSAGE, PM_REMOVE),
+                0
+            );
+            assert!(matches!(notice.event(&queued), Some(Event::Update)));
         }
     }
 

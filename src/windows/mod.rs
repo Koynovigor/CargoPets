@@ -10,6 +10,7 @@ mod preferences;
 mod props;
 mod speech;
 mod tray;
+mod update;
 mod usage;
 
 use std::{
@@ -121,8 +122,15 @@ pub(super) fn run() -> io::Result<Exit> {
     let mut panel: Option<Panel> = None;
     let mut bubble = None;
     let mut menu_open = false;
+    let mut updater = update::Updater::default();
+    let mut startup_check = updater.activate(hwnd).is_ok();
+    let mut announce_update = false;
 
     loop {
+        if announce_update && visible && panel.is_none() {
+            announce_update = false;
+            panel = Panel::open_update_notice(hwnd, shown, icon_variant).ok();
+        }
         if menu_open != panel.is_some() {
             menu_open = panel.is_some();
             pet.update(Action::MenuOpen(menu_open), epoch.elapsed());
@@ -162,6 +170,16 @@ pub(super) fn run() -> io::Result<Exit> {
                         }
                         continue;
                     }
+                    Event::Update => {
+                        announce_update = false;
+                        let changed = updater.activate(hwnd);
+                        if let Err(error) =
+                            changed.and_then(|()| active.set_update_status(updater.status()))
+                        {
+                            show_error(&error);
+                        }
+                        continue;
+                    }
                     Event::ToggleVisibility => {
                         panel = None;
                         persist_size(shown.size, &mut saved_size);
@@ -190,7 +208,7 @@ pub(super) fn run() -> io::Result<Exit> {
                         Action::SetVisible(true)
                     }
                     Event::OpenSettings => {
-                        let content = settings(shown.size, visible);
+                        let content = settings(shown.size, visible, updater.status());
                         if let Err(error) = active.replace(content, icon_variant) {
                             panel = None;
                             show_error(&error);
@@ -287,6 +305,29 @@ pub(super) fn run() -> io::Result<Exit> {
             } else {
                 match message.message {
                     CANCEL_PRESS => Action::Cancel,
+                    update::FINISHED => {
+                        let automatic = std::mem::take(&mut startup_check);
+                        let checking = updater.status() == update::Status::Checking;
+                        match updater.complete() {
+                            Ok(true) => {
+                                persist_size(shown.size, &mut saved_size);
+                                return Ok(Exit::Close);
+                            }
+                            Ok(false)
+                                if checking && updater.status() == update::Status::Available =>
+                            {
+                                announce_update = true;
+                            }
+                            Err(error) if !automatic => show_error(&error),
+                            _ => {}
+                        }
+                        if let Some(active) = &panel
+                            && let Err(error) = active.set_update_status(updater.status())
+                        {
+                            show_error(&error);
+                        }
+                        continue;
+                    }
                     WM_INPUT => {
                         // Передаём сообщение оконной процедуре для освобождения данных Win32.
                         dispatch(&message);
@@ -423,11 +464,12 @@ fn dispatch(message: &MSG) {
     }
 }
 
-fn settings(size: Size, visible: bool) -> Content {
+fn settings(size: Size, visible: bool, update: update::Status) -> Content {
     Content::Settings {
         size,
         autostart: autostart::is_enabled().ok(),
         visible,
+        update,
     }
 }
 
@@ -864,7 +906,10 @@ mod tests {
         );
 
         panel
-            .replace(settings(Size::NORMAL, true), IconVariant::Amber)
+            .replace(
+                settings(Size::NORMAL, true, update::Status::Check),
+                IconVariant::Amber,
+            )
             .unwrap();
         let new_frame = Frame {
             origin: Point::new(origin.x - 100, origin.y - 90),

@@ -42,7 +42,7 @@ const ACTIVE: COLORREF = rgb(77, 52, 59);
 /// Основной текст на поверхности панели.
 pub(super) const TEXT: COLORREF = rgb(255, 242, 230);
 const MUTED: COLORREF = rgb(218, 192, 182);
-/// Цвет значения, заполненной шкалы и бегунка.
+/// Акцент значения, шкалы, бегунка и основной команды реплики.
 pub(super) const ACCENT: COLORREF = rgb(255, 178, 112);
 const ACCENT_LIGHT: COLORREF = rgb(255, 210, 142);
 const TRACK: COLORREF = rgb(111, 81, 93);
@@ -285,14 +285,17 @@ pub(super) fn paint_surface(window: HWND, dc: HDC) {
     }
 }
 
-/// Рисует кнопку с учётом фокуса, нажатия и доступности.
-pub(super) fn paint_button(item: &DRAWITEMSTRUCT) {
+/// Рисует обычную или акцентную кнопку с учётом фокуса, нажатия и доступности.
+pub(super) fn paint_button(item: &DRAWITEMSTRUCT, primary: bool) {
     let hot = item.itemState & (ODS_FOCUS | ODS_SELECTED) != 0;
-    let background = if hot { ACTIVE } else { CARD };
-    let color = if item.itemState & ODS_DISABLED != 0 {
-        MUTED
+    let enabled = item.itemState & ODS_DISABLED == 0;
+    let (background, color) = if primary && enabled {
+        (if hot { ACCENT_LIGHT } else { ACCENT }, SURFACE)
     } else {
-        TEXT
+        (
+            if hot { ACTIVE } else { CARD },
+            if enabled { TEXT } else { MUTED },
+        )
     };
     // SAFETY: DRAWITEMSTRUCT содержит живые HDC и HWND, GDI-состояние восстанавливается после вывода.
     unsafe {
