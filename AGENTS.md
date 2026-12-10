@@ -92,6 +92,7 @@ These instructions apply throughout CargoPets.
 - Keep installation per user, with the application in a stable location and a shortcut in the system-provided desktop directory.
   Keep graphical updates of registered installations in their existing directories and verify that a different requested path cannot leave a second registered copy behind.
   Embed the shared icon in the executable and verify installation, updates, and shortcut launch in disposable directories.
+  Use the shared application icon for branding in the installer and the public README. Check that wizard images preserve the icon's proportions.
 - Check for app updates once per launch and on demand through the published release of the official repository.
   Verify the selected installer against release metadata before execution, and apply it only after the running copy closes.
   Update the launched copy in place and preserve the registration of any separately installed copy.

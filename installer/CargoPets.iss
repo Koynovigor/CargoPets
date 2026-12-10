@@ -2,6 +2,7 @@
   #error AppVersion is required
 #endif
 #define AppGuid "{53FD08E2-753D-48A4-AD1B-3940B910DE6B}"
+#define BrandImage "..\assets\brand\cargopets-amber.png"
 
 [Setup]
 AppId={{#AppGuid}
@@ -25,11 +26,10 @@ Uninstallable=not IsPortableUpdate
 CloseApplications=yes
 RestartApplications=no
 WizardStyle=modern
-WizardImageFile=..\assets\cat\idle.png
-WizardImageStretch=no
-WizardImageBackColor=$E8F1FF
-WizardSmallImageFile=..\assets\brand\cargopets-amber.png
-WizardSmallImageBackColor=$E8F1FF
+WizardImageFile={#BrandImage}
+WizardImageBackColor=none
+WizardSmallImageFile={#BrandImage}
+WizardSmallImageBackColor=none
 OutputBaseFilename=CargoPets-Setup-x64
 
 [Languages]
@@ -65,11 +65,27 @@ begin
   Result := PortableUpdate;
 end;
 
+procedure FitWizardIcon(Image: TBitmapImage);
+var
+  IconSize: Integer;
+begin
+  IconSize := Image.Width;
+  if Image.Height < IconSize then
+    IconSize := Image.Height;
+  Image.Anchors := Image.Anchors - [akBottom];
+  Image.SetBounds(Image.Left + (Image.Width - IconSize) div 2,
+    Image.Top + (Image.Height - IconSize) div 2, IconSize, IconSize);
+end;
+
 procedure InitializeWizard;
 var
   SavedVariant: Cardinal;
   PreviousDirectory: String;
 begin
+  FitWizardIcon(WizardForm.WizardBitmapImage);
+  FitWizardIcon(WizardForm.WizardBitmapImage2);
+  FitWizardIcon(WizardForm.WizardSmallBitmapImage);
+
   RegQueryStringValue(HKCU64,
     'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#AppGuid}_is1',
     'InstallLocation', PreviousDirectory);

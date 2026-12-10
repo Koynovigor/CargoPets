@@ -13,9 +13,9 @@ use windows_sys::{
             ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM,
         },
         Graphics::Gdi::{
-            DC_BRUSH, DeleteObject, GetStockObject, HFONT, InvalidateRect, RDW_ALLCHILDREN,
-            RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, SetBkMode, SetDCBrushColor, SetTextColor,
-            TRANSPARENT,
+            DC_BRUSH, DeleteObject, GdiFlush, GetStockObject, HFONT, InvalidateRect,
+            RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, SetBkMode,
+            SetDCBrushColor, SetTextColor, TRANSPARENT,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
@@ -360,7 +360,7 @@ impl Panel {
                 return Err(last_error(resource!(OP_PANEL_FONT)));
             }
             placement.apply_shape(hwnd)?;
-            if SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA) == 0 {
+            if SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA) == 0 {
                 return Err(last_error(resource!(OP_LAYER_ALPHA)));
             }
             if let Some(icon) = &panel.icon {
@@ -379,7 +379,8 @@ impl Panel {
             } else {
                 ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             }
-            panel.begin_page_fade();
+            panel.paint_page()?;
+            panel.begin_page_fade()?;
             Ok(panel)
         }
     }
@@ -407,18 +408,10 @@ impl Panel {
         let focus = result?;
         self.page = page;
         self.dimensions = dimensions;
-        // SAFETY: Контролы принадлежат текущему потоку, отрисовка завершится до изменения прозрачности.
-        unsafe {
-            SetFocus(focus);
-            RedrawWindow(
-                hwnd,
-                null(),
-                null_mut(),
-                RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
-            );
-        }
-        self.begin_page_fade();
-        Ok(())
+        // SAFETY: Новый контрол принадлежит панели на текущем потоке.
+        unsafe { SetFocus(focus) };
+        self.paint_page()?;
+        self.begin_page_fade()
     }
 
     fn replace_controls(
@@ -452,20 +445,38 @@ impl Panel {
         }
     }
 
-    fn begin_page_fade(&mut self) {
-        self.end_page_fade();
-        if design::animations_enabled() {
-            // SAFETY: Таймер и прозрачность относятся к живой панели на этом потоке.
-            unsafe {
-                if SetLayeredWindowAttributes(self.hwnd, 0, PAGE_FADE_START, LWA_ALPHA) != 0
-                    && SetTimer(self.hwnd, PAGE_FADE_TIMER, 15, None) != 0
-                {
-                    self.fade_start = Some(Instant::now());
-                } else {
-                    SetLayeredWindowAttributes(self.hwnd, 0, 255, LWA_ALPHA);
-                }
+    fn paint_page(&self) -> io::Result<()> {
+        // SAFETY: Панель и контролы принадлежат текущему потоку. Завершаем их отрисовку до показа кадра.
+        unsafe {
+            if RedrawWindow(
+                self.hwnd,
+                null(),
+                null_mut(),
+                RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+            ) == 0
+                || GdiFlush() == 0
+            {
+                return Err(io::Error::other(resource!(ERROR_PANEL_UPDATE)));
             }
         }
+        Ok(())
+    }
+
+    fn begin_page_fade(&mut self) -> io::Result<()> {
+        self.end_page_fade();
+        let animate = design::animations_enabled();
+        // SAFETY: Таймер и прозрачность относятся к живой панели на этом потоке.
+        unsafe {
+            if animate
+                && SetLayeredWindowAttributes(self.hwnd, 0, PAGE_FADE_START, LWA_ALPHA) != 0
+                && SetTimer(self.hwnd, PAGE_FADE_TIMER, 15, None) != 0
+            {
+                self.fade_start = Some(Instant::now());
+            } else if SetLayeredWindowAttributes(self.hwnd, 0, u8::MAX, LWA_ALPHA) == 0 {
+                return Err(last_error(resource!(OP_LAYER_ALPHA)));
+            }
+        }
+        Ok(())
     }
 
     /// Обрабатывает кадр короткого перехода между страницами по монотонному времени.
@@ -984,13 +995,100 @@ unsafe extern "system" fn panel_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::UI::{
-        Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, SetActiveWindow, VK_SPACE, VK_TAB},
-        WindowsAndMessaging::{
-            BM_CLICK, FindWindowExW, GetLayeredWindowAttributes, GetWindowRect, GetWindowTextW,
-            IsWindowVisible, PM_REMOVE, PeekMessageW, WM_GETICON, WM_KEYUP,
+    use std::cell::Cell;
+    use windows_sys::Win32::{
+        System::Threading::GetCurrentThreadId,
+        UI::{
+            Input::KeyboardAndMouse::{
+                GetActiveWindow, GetFocus, SetActiveWindow, VK_SPACE, VK_TAB,
+            },
+            WindowsAndMessaging::{
+                BM_CLICK, CWPSTRUCT, CallNextHookEx, FindWindowExW, GetLayeredWindowAttributes,
+                GetWindowRect, GetWindowTextW, IsWindowVisible, PM_REMOVE, PeekMessageW,
+                SetWindowsHookExW, UnhookWindowsHookEx, WH_CALLWNDPROC, WM_GETICON, WM_KEYUP,
+                WM_SHOWWINDOW,
+            },
         },
     };
+
+    thread_local! {
+        static OBSERVED_OWNER: Cell<HWND> = const { Cell::new(null_mut()) };
+        static SHOW_OPACITY: Cell<Option<u8>> = const { Cell::new(None) };
+        static FIRST_PAINT_OPACITY: Cell<Option<u8>> = const { Cell::new(None) };
+    }
+
+    unsafe extern "system" fn observe_presentation(
+        code: i32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if code >= 0 {
+            // SAFETY: WH_CALLWNDPROC передаёт CWPSTRUCT действительного окна на время вызова.
+            let message = unsafe { &*(lparam as *const CWPSTRUCT) };
+            if OBSERVED_OWNER.get() == unsafe { GetWindow(message.hwnd, GW_OWNER) } {
+                let sample = match message.message {
+                    WM_SHOWWINDOW if message.wParam != 0 => Some(&SHOW_OPACITY),
+                    WM_PAINT => Some(&FIRST_PAINT_OPACITY),
+                    _ => None,
+                };
+                if let Some(sample) = sample
+                    && sample.get().is_none()
+                {
+                    let mut opacity = 0;
+                    // SAFETY: Win32 записывает прозрачность наблюдаемой панели в локальную переменную.
+                    if unsafe {
+                        GetLayeredWindowAttributes(
+                            message.hwnd,
+                            null_mut(),
+                            &mut opacity,
+                            null_mut(),
+                        )
+                    } != 0
+                    {
+                        sample.set(Some(opacity));
+                    }
+                }
+            }
+        }
+        // SAFETY: Передаём следующему перехватчику исходные аргументы Windows.
+        unsafe { CallNextHookEx(null_mut(), code, wparam, lparam) }
+    }
+
+    #[test]
+    fn a_new_panel_stays_transparent_until_its_first_paint() {
+        let owner = test_owner();
+        OBSERVED_OWNER.set(owner.0);
+        SHOW_OPACITY.set(None);
+        FIRST_PAINT_OPACITY.set(None);
+        // SAFETY: Перехватчик установлен только на поток тестового окна и снимается до проверки.
+        let hook = unsafe {
+            SetWindowsHookExW(
+                WH_CALLWNDPROC,
+                Some(observe_presentation),
+                null_mut(),
+                GetCurrentThreadId(),
+            )
+        };
+        assert!(!hook.is_null());
+        let panel = Panel::open(
+            owner.0,
+            Point::new(0, 0),
+            Content::Activities,
+            IconVariant::Amber,
+        );
+        // SAFETY: hook получен на текущем потоке и ещё не снимался.
+        assert_ne!(unsafe { UnhookWindowsHookEx(hook) }, 0);
+        let panel = panel.unwrap();
+        assert_eq!(SHOW_OPACITY.get(), Some(0));
+        assert_eq!(FIRST_PAINT_OPACITY.get(), Some(0));
+        let mut opacity = 0;
+        // SAFETY: Панель живёт до конца проверки прозрачности.
+        assert_ne!(
+            unsafe { GetLayeredWindowAttributes(panel.hwnd, null_mut(), &mut opacity, null_mut()) },
+            0
+        );
+        assert_ne!(opacity, 0);
+    }
 
     fn test_owner() -> super::super::Window {
         // SAFETY: Тестовый владелец создаётся на текущем потоке и освобождается после панели.
