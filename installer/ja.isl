@@ -1,0 +1,8 @@
+[CustomMessages]
+DesktopShortcut=デスクトップにショートカットを作成する
+StartMenuShortcut=スタート メニューにショートカットを作成する
+IconTitle=CargoPets のアイコン
+IconSubtitle=琥珀色または紫
+IconDescription=ショートカットとインストール後の初回起動で使うアイコンの色を選んでください。
+IconAmber=琥珀色
+IconPurple=紫

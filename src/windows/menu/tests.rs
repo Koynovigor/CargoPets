@@ -20,7 +20,7 @@ use windows_sys::Win32::{
             GetActiveWindow, GetCapture, GetFocus, SetActiveWindow, VK_RIGHT, VK_SPACE, VK_TAB,
         },
         WindowsAndMessaging::{
-            BM_CLICK, CWPSTRUCT, CallNextHookEx, FindWindowExW, GetClientRect,
+            BM_CLICK, BM_GETCHECK, CWPSTRUCT, CallNextHookEx, FindWindowExW, GetClientRect,
             GetLayeredWindowAttributes, GetWindowRect, GetWindowTextW, IsWindowVisible, PM_REMOVE,
             PeekMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_CALLWNDPROC, WM_CANCELMODE,
             WM_GETICON, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
@@ -135,13 +135,18 @@ fn test_owner() -> TestOwner {
 }
 
 fn test_settings() -> Content {
-    Content::Settings {
+    Content::Settings(Settings {
         size: Size::NORMAL,
         reaction_interval: ReactionInterval::DEFAULT,
+        reminders: Speech::ALL.map(Speech::default_settings),
+        inactivity_timeout: InactivityTimeout::DEFAULT,
+        inactivity_pause: true,
+        notifications: true,
+        language: None,
         autostart: Some(false),
         visible: true,
         update: UpdateStatus::Check,
-    }
+    })
 }
 
 fn test_quick_settings() -> Content {
@@ -149,6 +154,10 @@ fn test_quick_settings() -> Content {
 }
 
 fn open_full_settings(owner: HWND) -> Panel {
+    open_settings(owner, test_settings())
+}
+
+fn open_settings(owner: HWND, content: Content) -> Panel {
     Panel::open_main(
         owner,
         Frame {
@@ -157,10 +166,841 @@ fn open_full_settings(owner: HWND) -> Panel {
             pose: crate::pet::Pose::Idle,
             mirrored: false,
         },
-        test_settings(),
+        content,
         IconVariant::Amber,
     )
     .unwrap()
+}
+
+#[test]
+fn resizing_full_settings_makes_more_room_for_the_size_slider() {
+    let owner = test_owner();
+    let panel = open_full_settings(owner.0);
+    // SAFETY: Окно и контролы принадлежат текущему потоку, RECT доступен для записи.
+    unsafe {
+        let slider = GetDlgItem(panel.hwnd, SLIDER);
+        let resize = |width| {
+            let [width, height] = main_extent([width, 500], design::panel_dpi(panel.hwnd)).unwrap();
+            assert_ne!(
+                SetWindowPos(
+                    panel.hwnd,
+                    null_mut(),
+                    0,
+                    0,
+                    width,
+                    height,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                ),
+                0,
+            );
+            let mut bounds = RECT::default();
+            assert_ne!(GetClientRect(slider, &mut bounds), 0);
+            bounds.right
+        };
+        assert!(resize(560) > resize(400));
+    }
+}
+
+#[test]
+fn narrow_settings_scroll_to_a_control_reached_with_tab() {
+    let owner = test_owner();
+    let panel = open_full_settings(owner.0);
+    // SAFETY: Окно и фокус принадлежат текущему потоку, RECT доступны для записи.
+    unsafe {
+        let [width, height] = main_extent([390, 320], design::panel_dpi(panel.hwnd)).unwrap();
+        assert_ne!(
+            SetWindowPos(
+                panel.hwnd,
+                null_mut(),
+                0,
+                0,
+                width,
+                height,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+            ),
+            0,
+        );
+        let language = GetDlgItem(panel.hwnd, dashboard::LANGUAGE);
+        for _ in 0..16 {
+            if GetFocus() == language {
+                break;
+            }
+            assert!(panel.handle_navigation(&MSG {
+                hwnd: GetFocus(),
+                message: WM_KEYDOWN,
+                wParam: VK_TAB as WPARAM,
+                ..MSG::default()
+            }));
+        }
+        assert_eq!(GetFocus(), language);
+        let mut viewport = RECT::default();
+        let mut control = RECT::default();
+        assert_ne!(GetClientRect(panel.hwnd, &mut viewport), 0);
+        assert_ne!(GetWindowRect(language, &mut control), 0);
+        let mut top = windows_sys::Win32::Foundation::POINT {
+            x: control.left,
+            y: control.top,
+        };
+        assert_ne!(
+            windows_sys::Win32::Graphics::Gdi::ScreenToClient(panel.hwnd, &mut top),
+            0
+        );
+        assert!(top.y >= 0);
+        assert!(top.y + (control.bottom - control.top) <= viewport.bottom);
+    }
+}
+
+#[test]
+fn narrowing_the_window_keeps_its_focused_language_picker_visible() {
+    let owner = test_owner();
+    let panel = open_full_settings(owner.0);
+    // SAFETY: Окно и фокус принадлежат текущему потоку, RECT доступны для записи.
+    unsafe {
+        let resize = |width, height| {
+            let [width, height] =
+                main_extent([width, height], design::panel_dpi(panel.hwnd)).unwrap();
+            assert_ne!(
+                SetWindowPos(
+                    panel.hwnd,
+                    null_mut(),
+                    0,
+                    0,
+                    width,
+                    height,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+                ),
+                0
+            );
+        };
+        resize(820, 712);
+        let language = GetDlgItem(panel.hwnd, dashboard::LANGUAGE);
+        SetFocus(language);
+        let picker_is_visible = || {
+            let mut window = RECT::default();
+            let mut picker = RECT::default();
+            assert_ne!(GetClientRect(panel.hwnd, &mut window), 0);
+            assert_ne!(GetWindowRect(language, &mut picker), 0);
+            let mut top = windows_sys::Win32::Foundation::POINT {
+                x: picker.left,
+                y: picker.top,
+            };
+            assert_ne!(
+                windows_sys::Win32::Graphics::Gdi::ScreenToClient(panel.hwnd, &mut top),
+                0
+            );
+            top.y >= 0 && top.y + picker.bottom - picker.top <= window.bottom
+        };
+        assert!(
+            picker_is_visible(),
+            "список должен быть видим до изменения размера"
+        );
+        resize(390, 580);
+        assert_eq!(GetFocus(), language);
+        assert!(
+            picker_is_visible(),
+            "список должен остаться видим после изменения размера"
+        );
+    }
+}
+
+#[test]
+fn scrolling_down_moves_the_controls_inside_a_short_window() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SB_PAGEDOWN, WM_VSCROLL};
+
+    let owner = test_owner();
+    let panel = open_full_settings(owner.0);
+    // SAFETY: Тест посылает запрос прокрутки от нативной полосы этого окна.
+    unsafe {
+        let [width, height] = main_extent([390, 320], design::panel_dpi(panel.hwnd)).unwrap();
+        assert_ne!(
+            SetWindowPos(
+                panel.hwnd,
+                null_mut(),
+                0,
+                0,
+                width,
+                height,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+            ),
+            0
+        );
+        let bar = GetDlgItem(panel.hwnd, dashboard::SCROLLBAR);
+        let settings = GetDlgItem(panel.hwnd, dashboard::LANGUAGE);
+        let mut before = RECT::default();
+        let mut after = RECT::default();
+        let mut available = RECT::default();
+        assert_ne!(GetClientRect(panel.hwnd, &mut available), 0);
+        assert_ne!(GetWindowRect(settings, &mut before), 0);
+        SendMessageW(panel.hwnd, WM_VSCROLL, SB_PAGEDOWN as WPARAM, bar as LPARAM);
+        assert_ne!(GetWindowRect(settings, &mut after), 0);
+        assert_eq!(after.top, before.top - available.bottom);
+    }
+}
+
+const WHEEL_DOWN: WPARAM = (-120_i16 as u16 as WPARAM) << 16;
+const WHEEL_UP: WPARAM = 120 << 16;
+
+fn open_short_settings(owner: HWND) -> Panel {
+    let panel = open_full_settings(owner);
+    // SAFETY: Тест меняет размеры окна своего GUI-потока.
+    unsafe {
+        let [width, height] = main_extent([390, 320], design::panel_dpi(panel.hwnd)).unwrap();
+        assert_ne!(
+            SetWindowPos(
+                panel.hwnd,
+                null_mut(),
+                0,
+                0,
+                width,
+                height,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+            ),
+            0
+        );
+    }
+    panel
+}
+
+#[test]
+fn wheeling_over_a_different_control_preserves_keyboard_focus() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, WM_MOUSEWHEEL};
+
+    let owner = test_owner();
+    let panel = open_short_settings(owner.0);
+    // SAFETY: Ввод направляется контролам и очереди GUI-потока теста.
+    unsafe {
+        let size = GetDlgItem(panel.hwnd, SLIDER);
+        let interval = GetDlgItem(panel.hwnd, INTERVAL_SLIDER);
+        SetFocus(size);
+        assert_eq!(GetFocus(), size);
+        let mut before = RECT::default();
+        let mut after = RECT::default();
+        assert_ne!(GetWindowRect(interval, &mut before), 0);
+        let message = MSG {
+            hwnd: interval,
+            message: WM_MOUSEWHEEL,
+            wParam: WHEEL_DOWN,
+            ..MSG::default()
+        };
+        if !panel.handle_navigation(&message) {
+            DispatchMessageW(&message);
+        }
+        assert_ne!(GetWindowRect(interval, &mut after), 0);
+        assert!(after.top < before.top);
+        assert_eq!(GetFocus(), size);
+    }
+}
+
+#[test]
+fn clicking_the_scrollbar_moves_the_page_without_taking_keyboard_focus() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
+
+    let owner = test_owner();
+    let panel = open_short_settings(owner.0);
+    // SAFETY: Клик обрабатывает нативная полоса на потоке окна теста.
+    unsafe {
+        let size = GetDlgItem(panel.hwnd, SLIDER);
+        let bar = GetDlgItem(panel.hwnd, dashboard::SCROLLBAR);
+        SetFocus(size);
+        assert_eq!(GetFocus(), size);
+        let mut before = RECT::default();
+        let mut after = RECT::default();
+        let mut bounds = RECT::default();
+        assert_ne!(GetWindowRect(size, &mut before), 0);
+        assert_ne!(GetClientRect(bar, &mut bounds), 0);
+        let point = ((bounds.bottom - 3) as LPARAM) << 16 | (bounds.right / 2) as LPARAM;
+        // Нативный контрол ждёт отпускание кнопки в своей очереди при обработке нажатия.
+        assert_ne!(PostMessageW(bar, WM_LBUTTONUP, 0, point), 0);
+        SendMessageW(bar, WM_LBUTTONDOWN, 1, point);
+        assert_ne!(GetWindowRect(size, &mut after), 0);
+        assert!(after.top < before.top);
+        assert_eq!(GetFocus(), size);
+    }
+}
+
+#[test]
+fn pressing_shift_does_not_jump_back_to_the_control_scrolled_out_of_view() {
+    use windows_sys::Win32::UI::{
+        Input::KeyboardAndMouse::VK_SHIFT,
+        WindowsAndMessaging::{SB_BOTTOM, WM_VSCROLL},
+    };
+
+    let owner = test_owner();
+    let panel = open_short_settings(owner.0);
+    // SAFETY: Win32 вызывается на потоке, которому принадлежат панель и её контролы.
+    unsafe {
+        let size = GetDlgItem(panel.hwnd, SLIDER);
+        let bar = GetDlgItem(panel.hwnd, dashboard::SCROLLBAR);
+        SetFocus(size);
+        SendMessageW(panel.hwnd, WM_VSCROLL, SB_BOTTOM as WPARAM, bar as LPARAM);
+        let mut before = RECT::default();
+        let mut after = RECT::default();
+        assert_ne!(GetWindowRect(size, &mut before), 0);
+        panel.handle_navigation(&MSG {
+            hwnd: size,
+            message: WM_KEYDOWN,
+            wParam: VK_SHIFT as WPARAM,
+            ..MSG::default()
+        });
+        assert_ne!(GetWindowRect(size, &mut after), 0);
+        assert_eq!(after.top, before.top);
+        assert_eq!(GetFocus(), size);
+    }
+}
+
+#[test]
+fn adjusting_an_offscreen_slider_with_the_keyboard_brings_it_into_view() {
+    use windows_sys::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::ScreenToClient,
+        UI::WindowsAndMessaging::{SB_BOTTOM, WM_VSCROLL},
+    };
+
+    let owner = test_owner();
+    let panel = open_short_settings(owner.0);
+    // SAFETY: Тест отправляет клавишу ползунку своего GUI-потока.
+    unsafe {
+        let size = GetDlgItem(panel.hwnd, SLIDER);
+        let bar = GetDlgItem(panel.hwnd, dashboard::SCROLLBAR);
+        SetFocus(size);
+        SendMessageW(panel.hwnd, WM_VSCROLL, SB_BOTTOM as WPARAM, bar as LPARAM);
+        assert!(panel.handle_navigation(&MSG {
+            hwnd: size,
+            message: WM_KEYDOWN,
+            wParam: VK_RIGHT as WPARAM,
+            ..MSG::default()
+        }));
+        assert_eq!(SendMessageW(size, TBM_GETPOS, 0, 0), 101);
+        assert_eq!(GetFocus(), size);
+        let mut slider = RECT::default();
+        let mut viewport = RECT::default();
+        assert_ne!(GetWindowRect(size, &mut slider), 0);
+        assert_ne!(GetClientRect(panel.hwnd, &mut viewport), 0);
+        let mut top = POINT {
+            x: slider.left,
+            y: slider.top,
+        };
+        assert_ne!(ScreenToClient(panel.hwnd, &mut top), 0);
+        assert!(top.y >= 0);
+        assert!(top.y + slider.bottom - slider.top <= viewport.bottom);
+    }
+}
+
+#[test]
+fn keyboard_focus_on_the_scrollbar_does_not_move_the_viewport() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SB_PAGEDOWN, WM_VSCROLL};
+
+    let owner = test_owner();
+    let panel = open_short_settings(owner.0);
+    // SAFETY: Тест работает с прокруткой и фокусом нативной полосы своего окна.
+    unsafe {
+        let size = GetDlgItem(panel.hwnd, SLIDER);
+        let bar = GetDlgItem(panel.hwnd, dashboard::SCROLLBAR);
+        SendMessageW(panel.hwnd, WM_VSCROLL, SB_PAGEDOWN as WPARAM, bar as LPARAM);
+        SetFocus(bar);
+        assert_eq!(GetFocus(), bar);
+        let mut before = RECT::default();
+        let mut after = RECT::default();
+        assert_ne!(GetWindowRect(size, &mut before), 0);
+        panel.handle_navigation(&MSG {
+            hwnd: bar,
+            message: WM_KEYDOWN,
+            wParam: VK_SPACE as WPARAM,
+            ..MSG::default()
+        });
+        assert_ne!(GetWindowRect(size, &mut after), 0);
+        assert_eq!(after.top, before.top);
+    }
+}
+
+#[test]
+fn owner_drawn_buttons_erase_to_the_dark_surface_before_painting() {
+    use windows_sys::Win32::{
+        Graphics::Gdi::{
+            CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, FillRect, GetDC,
+            GetPixel, ReleaseDC, SelectObject,
+        },
+        UI::WindowsAndMessaging::WM_CTLCOLORBTN,
+    };
+
+    let owner = test_owner();
+    let panel = open_full_settings(owner.0);
+    // SAFETY: Тест использует отдельный битмап и освобождает его после восстановления контекста.
+    unsafe {
+        let screen = GetDC(null_mut());
+        assert!(!screen.is_null());
+        let dc = CreateCompatibleDC(screen);
+        let bitmap = CreateCompatibleBitmap(screen, 12, 12);
+        ReleaseDC(null_mut(), screen);
+        let previous = SelectObject(dc, bitmap);
+        let button = GetDlgItem(panel.hwnd, AUTOSTART);
+        let brush = SendMessageW(panel.hwnd, WM_CTLCOLORBTN, dc as WPARAM, button as LPARAM);
+        let sample = RECT {
+            left: 0,
+            top: 0,
+            right: 12,
+            bottom: 12,
+        };
+        let filled = FillRect(dc, &sample, brush as _);
+        let color = GetPixel(dc, 6, 6);
+        SelectObject(dc, previous);
+        DeleteObject(bitmap);
+        DeleteDC(dc);
+        assert_ne!(filled, 0);
+        assert_eq!(color, design::SURFACE);
+    }
+}
+
+#[test]
+fn wheeling_when_all_settings_fit_leaves_the_painted_controls_untouched() {
+    use windows_sys::Win32::{
+        Graphics::Gdi::UpdateWindow,
+        UI::{
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+            WindowsAndMessaging::{
+                GetScrollInfo, SB_CTL, SCROLLINFO, SIF_PAGE, SIF_RANGE, WM_MOUSEWHEEL,
+            },
+        },
+    };
+
+    unsafe extern "system" fn observe_paint(
+        control: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _: usize,
+        state: usize,
+    ) -> LRESULT {
+        // SAFETY: Тест хранит Cell до снятия подкласса на том же потоке.
+        unsafe {
+            if message == WM_PAINT {
+                (*(state as *const Cell<bool>)).set(true);
+            }
+            DefSubclassProc(control, message, wparam, lparam)
+        }
+    }
+
+    let owner = test_owner();
+    let panel = open_full_settings(owner.0);
+    // SAFETY: Панель и все её контролы принадлежат текущему потоку теста.
+    unsafe {
+        let [width, height] = main_extent([820, 900], design::panel_dpi(panel.hwnd)).unwrap();
+        assert_ne!(
+            SetWindowPos(
+                panel.hwnd,
+                null_mut(),
+                0,
+                0,
+                width,
+                height,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+            ),
+            0
+        );
+        let bar = GetDlgItem(panel.hwnd, dashboard::SCROLLBAR);
+        let size = GetDlgItem(panel.hwnd, SLIDER);
+        let button = GetDlgItem(panel.hwnd, AUTOSTART);
+        SetFocus(size);
+        panel.paint_page().unwrap();
+        let mut scroll = SCROLLINFO {
+            cbSize: size_of::<SCROLLINFO>() as u32,
+            fMask: SIF_PAGE | SIF_RANGE,
+            ..Default::default()
+        };
+        assert_ne!(GetScrollInfo(bar, SB_CTL, &mut scroll), 0);
+        assert_eq!(scroll.nPage as i32, scroll.nMax - scroll.nMin + 1);
+        let painted = Cell::new(false);
+        assert_ne!(
+            SetWindowSubclass(
+                button,
+                Some(observe_paint),
+                1,
+                (&raw const painted) as usize
+            ),
+            0
+        );
+        for delta in [WHEEL_DOWN, WHEEL_UP] {
+            SendMessageW(size, WM_MOUSEWHEEL, delta, 0);
+            UpdateWindow(button);
+        }
+        assert_ne!(RemoveWindowSubclass(button, Some(observe_paint), 1), 0);
+        assert!(
+            !painted.get(),
+            "прокрутка отсутствует, кнопка уже отрисована"
+        );
+        assert_eq!(GetFocus(), size);
+    }
+}
+
+#[test]
+fn resizing_after_scrolling_keeps_the_offscreen_focused_control_out_of_view() {
+    use windows_sys::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::ScreenToClient,
+        UI::WindowsAndMessaging::{SB_BOTTOM, WM_VSCROLL},
+    };
+
+    let owner = test_owner();
+    let panel = open_short_settings(owner.0);
+    // SAFETY: Тест работает с прокруткой, размером и фокусом собственного окна.
+    unsafe {
+        let size = GetDlgItem(panel.hwnd, SLIDER);
+        let bar = GetDlgItem(panel.hwnd, dashboard::SCROLLBAR);
+        SetFocus(size);
+        SendMessageW(panel.hwnd, WM_VSCROLL, SB_BOTTOM as WPARAM, bar as LPARAM);
+
+        let [width, height] = main_extent([390, 360], design::panel_dpi(panel.hwnd)).unwrap();
+        assert_ne!(
+            SetWindowPos(
+                panel.hwnd,
+                null_mut(),
+                0,
+                0,
+                width,
+                height,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+            ),
+            0
+        );
+        let mut rect = RECT::default();
+        assert_ne!(GetWindowRect(size, &mut rect), 0);
+        let mut bottom = POINT {
+            x: rect.right,
+            y: rect.bottom,
+        };
+        assert_ne!(ScreenToClient(panel.hwnd, &mut bottom), 0);
+        assert!(bottom.y <= 0, "изменение высоты вернуло страницу к фокусу");
+        assert_eq!(GetFocus(), size);
+    }
+}
+
+#[test]
+fn wheeling_over_a_slider_scrolls_settings_without_changing_the_value() {
+    wheel_scrolls_settings(SLIDER, TBM_GETPOS, 100);
+}
+
+#[test]
+fn wheeling_over_the_closed_language_picker_scrolls_settings_without_selecting() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::CB_GETCURSEL;
+
+    wheel_scrolls_settings(dashboard::LANGUAGE, CB_GETCURSEL, 0);
+}
+
+#[test]
+fn wheeling_in_the_open_language_list_leaves_the_page_and_selection_unchanged() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_SHOWDROPDOWN, SB_BOTTOM, WM_MOUSEWHEEL, WM_VSCROLL,
+    };
+
+    let owner = test_owner();
+    let panel = open_full_settings(owner.0);
+    // SAFETY: Тест открывает и закрывает список на том же GUI-потоке.
+    unsafe {
+        let [width, height] = main_extent([390, 320], design::panel_dpi(panel.hwnd)).unwrap();
+        assert_ne!(
+            SetWindowPos(
+                panel.hwnd,
+                null_mut(),
+                0,
+                0,
+                width,
+                height,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+            ),
+            0
+        );
+        let bar = GetDlgItem(panel.hwnd, dashboard::SCROLLBAR);
+        let picker = GetDlgItem(panel.hwnd, dashboard::LANGUAGE);
+        assert!(!picker.is_null());
+        SendMessageW(panel.hwnd, WM_VSCROLL, SB_BOTTOM as WPARAM, bar as LPARAM);
+        let mut before = RECT::default();
+        let mut after = RECT::default();
+        assert_ne!(GetWindowRect(picker, &mut before), 0);
+        SetFocus(picker);
+        SendMessageW(picker, CB_SHOWDROPDOWN, 1, 0);
+        assert_ne!(SendMessageW(picker, CB_GETDROPPEDSTATE, 0, 0), 0);
+        assert_eq!(SendMessageW(picker, CB_GETCURSEL, 0, 0), 0);
+        SendMessageW(picker, WM_MOUSEWHEEL, WHEEL_UP, 0);
+        assert_ne!(SendMessageW(picker, CB_GETDROPPEDSTATE, 0, 0), 0);
+        assert_eq!(SendMessageW(picker, CB_GETCURSEL, 0, 0), 0);
+        assert_ne!(GetWindowRect(picker, &mut after), 0);
+        assert_eq!(after.top, before.top);
+        SendMessageW(picker, CB_SHOWDROPDOWN, 0, 0);
+    }
+}
+
+fn wheel_scrolls_settings(id: i32, read_value: u32, expected: LRESULT) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL;
+
+    let owner = test_owner();
+    let panel = open_full_settings(owner.0);
+    // SAFETY: Тест посылает ввод своим контролам и читает их положение и значение.
+    unsafe {
+        let [width, height] = main_extent([390, 320], design::panel_dpi(panel.hwnd)).unwrap();
+        assert_ne!(
+            SetWindowPos(
+                panel.hwnd,
+                null_mut(),
+                0,
+                0,
+                width,
+                height,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+            ),
+            0
+        );
+        let control = GetDlgItem(panel.hwnd, id);
+        assert!(!control.is_null());
+        SetFocus(control);
+        let mut before = RECT::default();
+        let mut after = RECT::default();
+        assert_eq!(SendMessageW(control, read_value, 0, 0), expected);
+        assert_ne!(GetWindowRect(control, &mut before), 0);
+        SendMessageW(control, WM_MOUSEWHEEL, WHEEL_DOWN, 0);
+        assert_eq!(SendMessageW(control, read_value, 0, 0), expected);
+        assert_ne!(GetWindowRect(control, &mut after), 0);
+        assert!(after.top < before.top, "колесо должно прокрутить страницу");
+    }
+}
+
+#[test]
+fn wheeling_in_quick_settings_leaves_the_pet_size_unchanged() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL;
+
+    let owner = test_owner();
+    let panel = Panel::open(
+        owner.0,
+        Point::new(0, 0),
+        test_quick_settings(),
+        IconVariant::Amber,
+    )
+    .unwrap();
+    // SAFETY: Сообщение получает нативный ползунок окна теста.
+    unsafe {
+        let slider = GetDlgItem(panel.hwnd, SLIDER);
+        assert!(!slider.is_null());
+        SendMessageW(slider, WM_MOUSEWHEEL, WHEEL_DOWN, 0);
+        assert_eq!(SendMessageW(slider, TBM_GETPOS, 0, 0), 100);
+    }
+}
+
+#[test]
+fn narrow_settings_fit_the_localized_labels() {
+    let owner = test_owner();
+    let panel = open_full_settings(owner.0);
+    // SAFETY: Тест измеряет клиентские области и шрифты контролов своего окна.
+    unsafe {
+        let dpi = design::panel_dpi(panel.hwnd);
+        let [width, height] = main_extent([360, 500], dpi).unwrap();
+        assert_ne!(
+            SetWindowPos(
+                panel.hwnd,
+                null_mut(),
+                0,
+                0,
+                width,
+                height,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+            ),
+            0
+        );
+        let measure = design::Measure::new().unwrap();
+        for (caption, class, padding) in [
+            (resource!(MAIN_DESCRIPTION), w!("STATIC"), 0),
+            (resource!(REACTION_INTERVAL), w!("STATIC"), 0),
+            (resource!(REMINDER_EYES_TITLE), w!("STATIC"), 0),
+            (resource!(INACTIVITY_TIMEOUT), w!("STATIC"), 0),
+            (
+                resource!(INACTIVITY_PAUSE),
+                w!("BUTTON"),
+                design::scale(26, dpi),
+            ),
+        ] {
+            let control = FindWindowExW(panel.hwnd, null_mut(), class, wide(caption).as_ptr());
+            assert!(!control.is_null(), "{caption}");
+            let mut viewport = RECT::default();
+            assert_ne!(GetClientRect(control, &mut viewport), 0);
+            let font = SendMessageW(
+                control,
+                windows_sys::Win32::UI::WindowsAndMessaging::WM_GETFONT,
+                0,
+                0,
+            ) as HFONT;
+            assert!(
+                measure.wrapped_height(font, caption, viewport.right - padding) <= viewport.bottom,
+                "{caption}"
+            );
+        }
+    }
+}
+
+#[test]
+fn notifications_and_inactivity_controls_report_separate_changes() {
+    let owner = test_owner();
+    let panel = open_full_settings(owner.0);
+    // SAFETY: Элементы управления и очередь принадлежат текущему потоку.
+    unsafe {
+        let inactivity = GetDlgItem(panel.hwnd, dashboard::INACTIVITY_TOGGLE);
+        let timeout = GetDlgItem(panel.hwnd, dashboard::INACTIVITY_IDS.0);
+        assert_eq!(
+            SendMessageW(inactivity, BM_GETCHECK, 0, 0),
+            BST_CHECKED as isize
+        );
+        assert_ne!(IsWindowEnabled(timeout), 0);
+        assert_eq!(SendMessageW(timeout, TBM_GETPOS, 0, 0), 15);
+        let notifications = GetDlgItem(panel.hwnd, dashboard::NOTIFICATIONS);
+        SendMessageW(notifications, BM_CLICK, 0, 0);
+        let mut queued = MSG::default();
+        assert_ne!(
+            PeekMessageW(&mut queued, panel.hwnd, MESSAGE, MESSAGE, PM_REMOVE),
+            0
+        );
+        assert!(matches!(
+            panel.event(&queued),
+            Some(Event::SetNotifications(false))
+        ));
+        SendMessageW(timeout, WM_KEYDOWN, VK_RIGHT as WPARAM, 0);
+        SendMessageW(timeout, WM_KEYUP, VK_RIGHT as WPARAM, 0);
+        assert_ne!(
+            PeekMessageW(&mut queued, panel.hwnd, MESSAGE, MESSAGE, PM_REMOVE),
+            0
+        );
+        let Some(Event::SetInactivityTimeout(timeout)) = panel.event(&queued) else {
+            panic!("ожидается новый интервал бездействия");
+        };
+        assert_eq!(timeout.minutes(), 16);
+    }
+}
+
+#[test]
+fn the_inactivity_pause_toggle_preserves_the_selected_timeout() {
+    let owner = test_owner();
+    let panel = open_settings(owner.0, inactivity_settings(true));
+    // SAFETY: Элементы управления и очередь принадлежат текущему потоку.
+    unsafe {
+        let toggle = GetDlgItem(panel.hwnd, dashboard::INACTIVITY_TOGGLE);
+        let slider = GetDlgItem(panel.hwnd, dashboard::INACTIVITY_IDS.0);
+        assert_eq!(
+            SendMessageW(toggle, BM_GETCHECK, 0, 0),
+            BST_CHECKED as isize
+        );
+        assert_ne!(IsWindowEnabled(slider), 0);
+        assert_eq!(SendMessageW(slider, TBM_GETPOS, 0, 0), 25);
+        let take_event = || {
+            let mut queued = MSG::default();
+            assert_ne!(
+                PeekMessageW(&mut queued, panel.hwnd, MESSAGE, MESSAGE, PM_REMOVE),
+                0
+            );
+            panel.event(&queued).unwrap()
+        };
+
+        SendMessageW(toggle, BM_CLICK, 0, 0);
+        assert!(matches!(take_event(), Event::SetInactivityPause(false)));
+        panel.set_inactivity_pause(false);
+        assert_eq!(IsWindowEnabled(slider), 0);
+        assert_eq!(SendMessageW(slider, TBM_GETPOS, 0, 0), 25);
+
+        SetFocus(toggle);
+        assert!(panel.handle_navigation(&MSG {
+            hwnd: toggle,
+            message: WM_KEYDOWN,
+            wParam: VK_TAB as WPARAM,
+            ..MSG::default()
+        }));
+        assert_eq!(GetFocus(), GetDlgItem(panel.hwnd, dashboard::NOTIFICATIONS));
+
+        SetFocus(toggle);
+        SendMessageW(toggle, WM_KEYDOWN, VK_SPACE as WPARAM, 0);
+        SendMessageW(toggle, WM_KEYUP, VK_SPACE as WPARAM, 0);
+        assert!(matches!(take_event(), Event::SetInactivityPause(true)));
+        panel.set_inactivity_pause(true);
+        assert_ne!(IsWindowEnabled(slider), 0);
+        assert_eq!(SendMessageW(slider, TBM_GETPOS, 0, 0), 25);
+    }
+}
+
+fn inactivity_settings(enabled: bool) -> Content {
+    let Content::Settings(mut settings) = test_settings() else {
+        unreachable!();
+    };
+    settings.inactivity_pause = enabled;
+    settings.inactivity_timeout = InactivityTimeout::from_minutes(25);
+    Content::Settings(settings)
+}
+
+#[test]
+fn reopening_full_settings_reflects_a_disabled_pause_and_its_saved_timeout() {
+    let owner = test_owner();
+    let panel = open_settings(owner.0, inactivity_settings(false));
+    // SAFETY: Элементы управления принадлежат тестовому окну текущего потока.
+    unsafe {
+        let toggle = GetDlgItem(panel.hwnd, dashboard::INACTIVITY_TOGGLE);
+        let slider = GetDlgItem(panel.hwnd, dashboard::INACTIVITY_IDS.0);
+        assert!(!toggle.is_null() && !slider.is_null());
+        assert_eq!(SendMessageW(toggle, BM_GETCHECK, 0, 0), 0);
+        assert_eq!(IsWindowEnabled(slider), 0);
+        assert_eq!(SendMessageW(slider, TBM_GETPOS, 0, 0), 25);
+    }
+}
+
+#[test]
+fn full_settings_can_disable_stretching_and_change_the_eye_interval() {
+    let owner = test_owner();
+    let panel = open_full_settings(owner.0);
+    // SAFETY: Win32 получает события от контролов и очереди GUI-потока теста.
+    unsafe {
+        let stretch_check = GetDlgItem(panel.hwnd, dashboard::STRETCH_TOGGLE);
+        let stretch = GetDlgItem(panel.hwnd, dashboard::STRETCH_IDS.0);
+        let eyes = GetDlgItem(panel.hwnd, dashboard::EYES_IDS.0);
+        SendMessageW(stretch_check, BM_CLICK, 0, 0);
+        let mut queued = MSG::default();
+        assert_ne!(
+            PeekMessageW(&mut queued, panel.hwnd, MESSAGE, MESSAGE, PM_REMOVE),
+            0
+        );
+        assert!(matches!(
+            panel.event(&queued),
+            Some(Event::SetReminderEnabled(Speech::Stretch, false))
+        ));
+        panel.set_reminder_enabled(Speech::Stretch, false);
+        assert_eq!(IsWindowEnabled(stretch), 0);
+        assert_ne!(IsWindowEnabled(eyes), 0);
+        SendMessageW(eyes, WM_KEYDOWN, VK_RIGHT as WPARAM, 0);
+        SendMessageW(eyes, WM_KEYUP, VK_RIGHT as WPARAM, 0);
+        assert_ne!(
+            PeekMessageW(&mut queued, panel.hwnd, MESSAGE, MESSAGE, PM_REMOVE),
+            0
+        );
+        assert!(matches!(
+            panel.event(&queued),
+            Some(Event::SetReminderInterval(Speech::RestEyes, 21))
+        ));
+    }
+}
+
+#[test]
+fn moving_to_the_last_language_with_the_keyboard_reports_that_language() {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_END;
+
+    let owner = test_owner();
+    let panel = open_full_settings(owner.0);
+    // SAFETY: Комбинированный список и очередь принадлежат текущему потоку.
+    unsafe {
+        let language = GetDlgItem(panel.hwnd, dashboard::LANGUAGE);
+        SetFocus(language);
+        SendMessageW(language, WM_KEYDOWN, VK_END as WPARAM, 0);
+        SendMessageW(language, WM_KEYUP, VK_END as WPARAM, 0);
+        let mut message = MSG::default();
+        assert_ne!(
+            PeekMessageW(&mut message, panel.hwnd, MESSAGE, MESSAGE, PM_REMOVE),
+            0
+        );
+        assert!(matches!(
+            panel.event(&message),
+            Some(Event::SetLanguage(Some(Locale::ZhCn)))
+        ));
+    }
 }
 
 #[test]
@@ -257,10 +1097,10 @@ fn settings_exposes_the_update_button() {
             panel.hwnd,
             null_mut(),
             w!("BUTTON"),
-            w!("Проверить обновление"),
+            resource!(wide UPDATE_CHECK),
         );
         assert!(!button.is_null());
-        for _ in 0..6 {
+        for _ in 0..16 {
             if GetFocus() == button {
                 break;
             }
@@ -285,13 +1125,23 @@ fn settings_exposes_the_update_button() {
         assert_eq!(IsWindowEnabled(button), 0);
         panel.set_update_status(UpdateStatus::Current).unwrap();
         assert_eq!(
-            FindWindowExW(panel.hwnd, null_mut(), w!("BUTTON"), w!("Обновлений нет")),
+            FindWindowExW(
+                panel.hwnd,
+                null_mut(),
+                w!("BUTTON"),
+                resource!(wide UPDATE_CURRENT)
+            ),
             button
         );
         assert_ne!(IsWindowEnabled(button), 0);
         panel.set_update_status(UpdateStatus::Available).unwrap();
         assert_eq!(
-            FindWindowExW(panel.hwnd, null_mut(), w!("BUTTON"), w!("Обновить")),
+            FindWindowExW(
+                panel.hwnd,
+                null_mut(),
+                w!("BUTTON"),
+                resource!(wide UPDATE_AVAILABLE)
+            ),
             button
         );
         SendMessageW(button, BM_CLICK, 0, 0);
@@ -325,11 +1175,16 @@ fn pet_announces_an_update_without_stealing_focus_and_accepts_a_click() {
                 notice.hwnd,
                 null_mut(),
                 w!("STATIC"),
-                w!("Вышла новая версия\nОбнови меня!")
+                resource!(wide UPDATE_NOTICE)
             )
             .is_null()
         );
-        let update = FindWindowExW(notice.hwnd, null_mut(), w!("BUTTON"), w!("Обновить"));
+        let update = FindWindowExW(
+            notice.hwnd,
+            null_mut(),
+            w!("BUTTON"),
+            resource!(wide UPDATE_AVAILABLE),
+        );
         assert!(!update.is_null());
         SetActiveWindow(notice.hwnd);
         SendMessageW(update, BM_CLICK, 0, 0);
@@ -676,7 +1531,7 @@ fn the_settings_back_action_is_in_the_header_above_the_size_control() {
     );
     let dpi = design::panel_dpi(panel.hwnd);
     let back_lines = resource!(NAV_ACTIVITIES).lines().count() as i32;
-    let value_lines = format!(resource!(SIZE_VALUE), percent = Size::NORMAL.percent())
+    let value_lines = resource!(format SIZE_VALUE, percent = Size::NORMAL.percent())
         .lines()
         .count() as i32;
     assert!(back_bounds.bottom - back_bounds.top >= design::scale(14, dpi) * back_lines);
@@ -740,7 +1595,7 @@ fn the_random_reaction_interval_reports_keyboard_and_mouse_changes() {
         };
         assert_eq!(
             label(),
-            format!(resource!(REACTION_INTERVAL_VALUE), minutes = 3)
+            resource!(format REACTION_INTERVAL_VALUE, minutes = 3)
         );
         assert!(panel.handle_navigation(&MSG {
             hwnd: GetFocus(),
@@ -754,7 +1609,7 @@ fn the_random_reaction_interval_reports_keyboard_and_mouse_changes() {
         assert_eq!(selected_minutes(), 4);
         assert_eq!(
             label(),
-            format!(resource!(REACTION_INTERVAL_VALUE), minutes = 4)
+            resource!(format REACTION_INTERVAL_VALUE, minutes = 4)
         );
 
         let mut bounds = RECT::default();
@@ -772,7 +1627,7 @@ fn the_random_reaction_interval_reports_keyboard_and_mouse_changes() {
         assert!(minutes > 4);
         assert_eq!(
             label(),
-            format!(resource!(REACTION_INTERVAL_VALUE), minutes = minutes)
+            resource!(format REACTION_INTERVAL_VALUE, minutes = minutes)
         );
     }
 }

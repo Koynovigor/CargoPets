@@ -1,6 +1,7 @@
 use std::{
     io,
     ptr::{null, null_mut},
+    time::Instant,
 };
 
 use windows_sys::{
@@ -187,7 +188,8 @@ unsafe extern "system" fn window_proc(
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
         WM_POINTERACTIVATE => PA_NOACTIVATE as LRESULT,
         WM_POWERBROADCAST | WM_WTSSESSION_CHANGE => {
-            usage::post_change(hwnd, message, wparam);
+            // SAFETY: Это окно питомца на GUI-потоке приложения.
+            unsafe { usage::post_change(hwnd, message, wparam, Instant::now()) };
             1
         }
         desktop::CHANGED => {

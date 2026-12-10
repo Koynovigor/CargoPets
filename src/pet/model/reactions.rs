@@ -1,11 +1,8 @@
 use std::time::Duration;
 
-use crate::{
-    pet::{
-        Pose, Speech,
-        animation::{self, Animation, CLICK_JUMP},
-    },
-    text::resource,
+use crate::pet::{
+    Pose,
+    animation::{self, Animation, CLICK_JUMP},
 };
 
 use super::{Motion, Pet};
@@ -21,13 +18,12 @@ impl Pet {
             && self.seated_site().is_some()
             && self.presentation(now).0 == Pose::Idle
         {
-            match self.reaction_random.next() % 3 {
-                0 => {
-                    self.motion = Motion::Reaction(Animation::new(now, animation::RESTORE_STRETCH))
-                }
-                1 => self.motion = Motion::Reaction(Animation::new(now, CLICK_JUMP)),
-                _ => self.speak(now),
-            }
+            let reaction = if self.reaction_random.next().is_multiple_of(2) {
+                animation::RESTORE_STRETCH
+            } else {
+                CLICK_JUMP
+            };
+            self.motion = Motion::Reaction(Animation::new(now, reaction));
         }
         self.routine.advance(now, self.visible);
     }
@@ -37,16 +33,6 @@ impl Pet {
         let awake = !matches!(self.motion, Motion::Sleeping(_));
         self.routine
             .set_reactions_enabled(self.visible && awake && !self.menu_open, now);
-    }
-
-    fn speak(&mut self, now: Duration) {
-        let lines = [
-            resource!(SPEECH_HELLO),
-            resource!(SPEECH_HOW_ARE_YOU),
-            resource!(SPEECH_LEAVES),
-        ];
-        let index = (self.reaction_random.next() % lines.len() as u64) as usize;
-        self.routine.speak(Speech::Line(lines[index]), now);
     }
 
     /// Запускает потягивание после возвращения питомца на рабочий стол.

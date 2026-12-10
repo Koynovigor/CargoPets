@@ -32,7 +32,7 @@ use windows_sys::{
 
 use crate::text::{resource, wide};
 
-use crate::pet::{Frame, Speech};
+use crate::pet::Frame;
 
 use super::{
     art::Surface,
@@ -54,7 +54,7 @@ const TEXT_FLAGS: u32 = DT_WORDBREAK | DT_CENTER | DT_NOPREFIX;
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Caption {
     frame: Frame,
-    speech: Speech,
+    speech: &'static str,
     panel: Option<Placement>,
 }
 
@@ -85,7 +85,7 @@ impl Bubble {
         owner: HWND,
         surface: &mut Surface,
         frame: Frame,
-        speech: Option<Speech>,
+        speech: Option<&'static str>,
         panel: Option<Placement>,
         desktop_changed: bool,
     ) -> io::Result<()> {
@@ -206,8 +206,8 @@ impl Bubble {
         }
     }
 
-    fn measure(&self, speech: Speech, max_width: i32) -> io::Result<[i32; 2]> {
-        let text = wide(speech.text());
+    fn measure(&self, speech: &str, max_width: i32) -> io::Result<[i32; 2]> {
+        let text = wide(speech);
         let mut rect = RECT {
             right: max_width,
             ..RECT::default()
@@ -258,7 +258,7 @@ impl Bubble {
                 }
             }
             if previous.is_none_or(|shown| shown.caption.speech != next.caption.speech) {
-                let text = wide(next.caption.speech.text());
+                let text = wide(next.caption.speech);
                 if SetWindowTextW(self.hwnd, text.as_ptr()) == 0 {
                     return Err(last_error(resource!(OP_SPEECH_TEXT)));
                 }

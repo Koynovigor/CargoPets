@@ -16,8 +16,9 @@ Apply this workflow to Markdown, rustdoc, production comments, and documented co
 
 | Owner | Content |
 | --- | --- |
-| [README.md](../../README.md) | Public overview, preview, supported platforms, installation, controls, support, and build and verification entry points |
+| [README.md](../../README.md), [README_EN.md](../../README_EN.md) | Public overview, preview, supported platforms, installation, controls, and support |
 | [AGENTS.md](../../AGENTS.md) | Repository-wide constraints, documentation conventions, and required workflows |
+| [Validation workflow](codex-validation-workflow.md) | Build and verification commands and evidence requirements |
 | [PLAN.md](../../PLAN.md) | Current task scope, decisions, verification, blockers, and handoff |
 | [Cargo.toml](../../Cargo.toml) and [Cargo.lock](../../Cargo.lock) | Package configuration and resolved dependencies |
 | rustdoc and source comments | Public API contracts and implementation invariants at their declarations |

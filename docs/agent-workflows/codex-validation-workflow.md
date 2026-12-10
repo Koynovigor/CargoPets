@@ -1,7 +1,18 @@
 # Codex validation workflow
 
 Select checks from the actual diff, active [PLAN.md](../../PLAN.md), and affected contracts.
-Run the documented [Cargo commands](../../README.md#проверки) from the repository root.
+Run the [Cargo commands](#cargo-commands) from the repository root.
+
+## Cargo commands
+
+Use stable Rust on Windows with the `rustfmt` and `clippy` components.
+
+```powershell
+cargo +stable fmt --all -- --check
+cargo +stable clippy --locked --all-targets -- -D warnings
+cargo +stable test --locked
+cargo +stable doc --locked --no-deps --document-private-items
+```
 
 ## Select the required checks
 

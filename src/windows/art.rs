@@ -71,9 +71,7 @@ impl SpriteCache {
         let index = pose.asset_index();
         let canvas = ASSET_CANVASES[index];
         let mut pixels = decode(ASSET_SOURCES[index], canvas).map_err(|error| {
-            io::Error::other(format!(
-                resource!(ERROR_FRAME_DECODE),
-                pose = pose,
+            io::Error::other(resource!(format ERROR_FRAME_DECODE, pose = pose,
                 error = error
             ))
         })?;
@@ -324,9 +322,7 @@ fn decode(source: &[u8], [width, height, _, _]: [i32; 4]) -> io::Result<Box<[u8]
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!(
-                resource!(ERROR_FRAME_FORMAT),
-                width = width,
+            resource!(format ERROR_FRAME_FORMAT, width = width,
                 height = height
             ),
         ));

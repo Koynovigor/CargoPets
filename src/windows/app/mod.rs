@@ -1,3 +1,4 @@
+mod license;
 mod window;
 
 use std::{
@@ -9,6 +10,7 @@ use std::{
 
 use windows_sys::Win32::{
     Foundation::HWND,
+    Globalization::GetUserDefaultUILanguage,
     UI::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
         WindowsAndMessaging::{
@@ -20,8 +22,11 @@ use windows_sys::Win32::{
 };
 
 use crate::{
-    pet::{Action, Desktop, Frame, Pet, PetCommand, Point, ReactionInterval, Size},
-    text::resource,
+    pet::{
+        Action, Desktop, Frame, Pet, PetCommand, Point, ReactionInterval, ReminderSettings, Size,
+        Speech,
+    },
+    text::{self, Locale, resource},
 };
 
 use super::{
@@ -33,12 +38,15 @@ use super::{
     diagnostics::{self, watchdog},
     frame_clock::FrameClock,
     last_error,
-    menu::{ActivityCommand, Content, Event, Panel},
-    pointer, preferences, props, show_error, speech,
-    tray::{self, Tray},
+    menu::{ActivityCommand, Content, Event, Panel, Settings},
+    pointer,
+    preferences::{self, BreakPreferences},
+    props, show_error, speech,
+    tray::{self, ReminderDelivery, Tray},
     update,
     usage::{self, UsageInput},
 };
+use license::LicenseWindow;
 use window::{OPEN_MAIN, Window, open_running_app, starting_position, update_frame};
 
 /// Действие точки входа после закрытия ресурсов текущего экземпляра.
@@ -56,6 +64,8 @@ pub(crate) enum Exit {
 ///
 /// Возвращает ошибку, если Win32 или подготовка кадра препятствует работе окна.
 pub(crate) fn run() -> io::Result<Exit> {
+    let mut language = preferences::load_language();
+    apply_language(language);
     let Some(_instance) = autostart::Instance::acquire()? else {
         open_running_app();
         return Ok(Exit::Close);
@@ -75,6 +85,7 @@ pub(crate) fn run() -> io::Result<Exit> {
     let mut surface = Surface::new()?;
     let window = Window::new(origin, saved_size)?;
     let hwnd = window.0;
+    let epoch = Instant::now();
     let mut usage_input = UsageInput::new(hwnd)?;
     let mut prop_layers = props::Layers::new()?;
     let _watch = desktop::Watch::new(hwnd)?;
@@ -90,6 +101,14 @@ pub(crate) fn run() -> io::Result<Exit> {
     let seed = RandomState::new().hash_one(0u8);
     let mut pet = Pet::with_seed(origin, threshold, saved_size, desktop::snapshot()?, seed);
     let mut reaction_interval = preferences::load_reaction_interval();
+    let mut breaks = BreakPreferences::load();
+    for (kind, settings) in Speech::ALL.into_iter().zip(breaks.reminders) {
+        pet.update(Action::SetReminder(kind, settings), Duration::ZERO);
+    }
+    pet.update(
+        Action::SetInactivityPause(breaks.inactivity_limit()),
+        Duration::ZERO,
+    );
     pet.update(
         Action::SetReactionInterval(reaction_interval),
         Duration::ZERO,
@@ -104,12 +123,12 @@ pub(crate) fn run() -> io::Result<Exit> {
     unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
     let mut icon_variant = preferences::load_icon();
     let mut tray = Tray::new(hwnd, icon_variant)?;
-    let epoch = Instant::now();
     let mut frame_clock = FrameClock::new()?;
     frame_clock.set_needed(initial.needs_timer)?;
     let mut visible = true;
     let mut panel: Option<Panel> = None;
     let mut bubble = None;
+    let mut reminder_delivery = ReminderDelivery::default();
     let mut menu_open = false;
     let mut updater = update::Updater::default();
     let mut startup_check = updater
@@ -120,9 +139,17 @@ pub(crate) fn run() -> io::Result<Exit> {
     let mut app = Some(Panel::open_main(
         hwnd,
         shown,
-        settings(shown.size, reaction_interval, visible, updater.status()),
+        Content::Settings(settings(
+            shown.size,
+            reaction_interval,
+            breaks,
+            language,
+            visible,
+            updater.status(),
+        )),
         icon_variant,
     )?);
+    let mut license: Option<LicenseWindow> = None;
 
     loop {
         watchdog::working("application.event");
@@ -132,15 +159,28 @@ pub(crate) fn run() -> io::Result<Exit> {
                 .inspect_err(|error| diagnostics::failure("update.notice", error))
                 .ok();
         }
+        let has_usage_changes = usage_input.has_pending();
         if menu_open != panel.is_some() {
             menu_open = panel.is_some();
-            pet.update(Action::MenuOpen(menu_open), epoch.elapsed());
+            let now = apply_pending_usage(&mut pet, &mut usage_input, epoch);
+            pet.update(Action::MenuOpen(menu_open), now);
         }
         let deadline = pet.wake_at().and_then(|at| epoch.checked_add(at));
-        let action = if let Some(message) = frame_clock.next(deadline)? {
+        let message = if has_usage_changes {
+            None
+        } else {
+            frame_clock.next(deadline)?
+        };
+        let action = if let Some(message) = message {
             if message.message == WM_QUIT {
                 persist_size(shown.size, &mut saved_size);
                 return Ok(Exit::Close);
+            }
+            if license
+                .as_ref()
+                .is_some_and(|window| window.dismiss_on_escape(&message))
+            {
+                continue;
             }
             if panel
                 .as_mut()
@@ -174,6 +214,114 @@ pub(crate) fn run() -> io::Result<Exit> {
                             show_error("settings.reaction-interval", &error);
                         }
                         Action::SetReactionInterval(next)
+                    }
+                    Event::SetReminderInterval(kind, _) | Event::SetReminderEnabled(kind, _) => {
+                        let index = match kind {
+                            Speech::Stretch => 0,
+                            Speech::RestEyes => 1,
+                        };
+                        let previous = breaks.reminders[index];
+                        let next = match event {
+                            Event::SetReminderInterval(_, minutes) => {
+                                ReminderSettings::new(previous.enabled, minutes)
+                            }
+                            Event::SetReminderEnabled(_, enabled) => {
+                                ReminderSettings::new(enabled, previous.minutes())
+                            }
+                            _ => unreachable!(),
+                        };
+                        if next == previous {
+                            continue;
+                        }
+                        if let Err(error) = preferences::save_reminder(kind, next) {
+                            active.set_reminder_enabled(kind, previous.enabled);
+                            active.set_reminder_interval(kind, previous.minutes());
+                            show_error("settings.reminder", &error);
+                            continue;
+                        }
+                        breaks.reminders[index] = next;
+                        if previous.enabled != next.enabled {
+                            active.set_reminder_enabled(kind, next.enabled);
+                        }
+                        Action::SetReminder(kind, next)
+                    }
+                    Event::SetInactivityTimeout(timeout) => {
+                        if timeout == breaks.inactivity {
+                            continue;
+                        }
+                        if let Err(error) = preferences::save_inactivity(timeout) {
+                            active.set_inactivity(breaks.inactivity);
+                            show_error("settings.inactivity", &error);
+                            continue;
+                        }
+                        breaks.inactivity = timeout;
+                        Action::SetInactivityPause(breaks.inactivity_limit())
+                    }
+                    Event::SetInactivityPause(enabled) => {
+                        if enabled == breaks.inactivity_pause {
+                            continue;
+                        }
+                        if let Err(error) = preferences::save_inactivity_pause(enabled) {
+                            active.set_inactivity_pause(breaks.inactivity_pause);
+                            show_error("settings.inactivity-pause", &error);
+                            continue;
+                        }
+                        breaks.inactivity_pause = enabled;
+                        active.set_inactivity_pause(enabled);
+                        Action::SetInactivityPause(breaks.inactivity_limit())
+                    }
+                    Event::SetNotifications(enabled) => {
+                        if enabled == breaks.notifications {
+                            continue;
+                        }
+                        if let Err(error) = preferences::save_notifications(enabled) {
+                            active.set_notifications(breaks.notifications);
+                            show_error("settings.notifications", &error);
+                            continue;
+                        }
+                        breaks.notifications = enabled;
+                        continue;
+                    }
+                    Event::SetLanguage(choice) => {
+                        if choice == language {
+                            continue;
+                        }
+                        if let Err(error) = preferences::save_language(choice) {
+                            active.set_language(language);
+                            show_error("settings.language", &error);
+                            continue;
+                        }
+                        language = choice;
+                        apply_language(language);
+                        let updated = active.relocalize_main(
+                            settings(
+                                shown.size,
+                                reaction_interval,
+                                breaks,
+                                language,
+                                visible,
+                                updater.status(),
+                            ),
+                            icon_variant,
+                        );
+                        panel = None;
+                        if let Err(error) = updated {
+                            license = None;
+                            app = None;
+                            show_error("settings.language-layout", &error);
+                        }
+                        Action::Tick
+                    }
+                    Event::OpenLicense => {
+                        if let Some(window) = &license {
+                            window.show();
+                        } else {
+                            match LicenseWindow::open(message.hwnd) {
+                                Ok(window) => license = Some(window),
+                                Err(error) => show_error("settings.license", &error),
+                            }
+                        }
+                        continue;
                     }
                     Event::ToggleIcon => {
                         let next = icon_variant.other();
@@ -217,6 +365,7 @@ pub(crate) fn run() -> io::Result<Exit> {
                     }
                     Event::Dismiss => {
                         if from_app {
+                            license = None;
                             app = None;
                         } else {
                             panel = None;
@@ -242,7 +391,14 @@ pub(crate) fn run() -> io::Result<Exit> {
                             &mut app,
                             hwnd,
                             shown,
-                            settings(shown.size, reaction_interval, visible, updater.status()),
+                            Content::Settings(settings(
+                                shown.size,
+                                reaction_interval,
+                                breaks,
+                                language,
+                                visible,
+                                updater.status(),
+                            )),
                             icon_variant,
                         );
                         if reveal {
@@ -348,7 +504,14 @@ pub(crate) fn run() -> io::Result<Exit> {
                             &mut app,
                             hwnd,
                             shown,
-                            settings(shown.size, reaction_interval, visible, updater.status()),
+                            Content::Settings(settings(
+                                shown.size,
+                                reaction_interval,
+                                breaks,
+                                language,
+                                visible,
+                                updater.status(),
+                            )),
                             icon_variant,
                         );
                         Action::SetVisible(true)
@@ -379,21 +542,15 @@ pub(crate) fn run() -> io::Result<Exit> {
                     WM_INPUT => {
                         // Передаём сообщение оконной процедуре для освобождения данных Win32.
                         dispatch(&message);
-                        let now = epoch.elapsed();
+                        let now = apply_pending_usage(&mut pet, &mut usage_input, epoch);
                         if let Some(action) = usage_input.ensure_session(now) {
                             pet.update(action, now);
                         }
+                        let now = apply_pending_usage(&mut pet, &mut usage_input, epoch);
                         pet.update(Action::UserInput, now);
                         continue;
                     }
-                    usage::CHANGED => {
-                        let Some(action) =
-                            usage_input.change(message.lParam as u32, message.wParam as u32)
-                        else {
-                            continue;
-                        };
-                        action
-                    }
+                    usage::CHANGED => Action::Tick,
                     desktop::CHANGED => {
                         desktop::acknowledge();
                         if !visible {
@@ -451,11 +608,12 @@ pub(crate) fn run() -> io::Result<Exit> {
             Action::Tick
         };
 
-        let now = epoch.elapsed();
-        if !matches!(action, Action::UsagePaused(_)) && pet.wake_at().is_some_and(|due| now >= due)
-        {
-            update_due_usage(&mut pet, &mut usage_input, now);
-        }
+        let now = apply_pending_usage(&mut pet, &mut usage_input, epoch);
+        let now = if pet.wake_at().is_some_and(|due| now >= due) {
+            update_due_usage(&mut pet, &mut usage_input, epoch)
+        } else {
+            now
+        };
         if menu_open != panel.is_some() {
             menu_open = panel.is_some();
             pet.update(Action::MenuOpen(menu_open), now);
@@ -497,10 +655,15 @@ pub(crate) fn run() -> io::Result<Exit> {
             hwnd,
             &mut surface,
             view.frame,
-            view.speech,
+            view.speech.map(|(kind, _)| kind.text()),
             panel.as_ref().map(Panel::placement),
             desktop_changed,
         )?;
+        if let Some(kind) = reminder_delivery.next(view.speech, breaks.notifications)
+            && let Err(error) = tray.notify_reminder(kind)
+        {
+            diagnostics::failure("tray.reminder", &error);
+        }
         visible = view.visible;
         shown = view.frame;
         frame_clock.set_needed(view.needs_timer)?;
@@ -542,14 +705,18 @@ fn refresh_desktop() -> Option<Desktop> {
         .ok()
 }
 
-fn update_due_usage(pet: &mut Pet, usage: &mut UsageInput, now: Duration) {
-    let (paused, input) = usage.pending_at_deadline();
-    if let Some(action) = paused {
-        pet.update(action, now);
-    }
+fn apply_pending_usage(pet: &mut Pet, usage: &mut UsageInput, epoch: Instant) -> Duration {
+    usage.apply_pending(epoch, |action, at| pet.update(action, at));
+    epoch.elapsed()
+}
+
+fn update_due_usage(pet: &mut Pet, usage: &mut UsageInput, epoch: Instant) -> Duration {
+    let input = usage.pending_input();
+    let now = apply_pending_usage(pet, usage, epoch);
     if input {
         pet.update(Action::UserInput, now);
     }
+    now
 }
 
 fn dispatch(message: &MSG) {
@@ -563,18 +730,32 @@ fn dispatch(message: &MSG) {
 fn settings(
     size: Size,
     reaction_interval: ReactionInterval,
+    breaks: BreakPreferences,
+    language: Option<Locale>,
     visible: bool,
     update: update::Status,
-) -> Content {
-    Content::Settings {
+) -> Settings {
+    Settings {
         size,
         reaction_interval,
+        reminders: breaks.reminders,
+        inactivity_timeout: breaks.inactivity,
+        inactivity_pause: breaks.inactivity_pause,
+        notifications: breaks.notifications,
+        language,
         autostart: autostart::is_enabled()
             .inspect_err(|error| diagnostics::failure("settings.read-autostart", error))
             .ok(),
         visible,
         update,
     }
+}
+
+fn apply_language(language: Option<Locale>) {
+    text::set_locale(language.or(text::BUILD_LOCALE).unwrap_or_else(|| {
+        // SAFETY: Windows возвращает числовой LANGID без дополнительных аргументов.
+        Locale::from_windows_language_id(unsafe { GetUserDefaultUILanguage() })
+    }));
 }
 
 fn open_pet_menu(panel: &mut Option<Panel>, owner: HWND, frame: Frame, variant: IconVariant) {

@@ -810,7 +810,7 @@ def main(argv=None):
     frames.add_argument("--character", required=True, help="идентификатор персонажа")
     scope = frames.add_mutually_exclusive_group()
     scope.add_argument("--clip", help="идентификатор одного клипа")
-    scope.add_argument("--baseline", action="store_true", help="проверить только исходные кадры жирафа")
+    scope.add_argument("--baseline", action="store_true", help="проверить только исходные кадры питомца")
     emit = commands.add_parser("emit-rust", help="проверить PNG и создать таблицы Rust")
     emit.add_argument("--character", required=True, help="идентификатор персонажа")
     emit.add_argument("--clip", action="append", help="добавить клип к базовым клипам")

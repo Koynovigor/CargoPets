@@ -7,8 +7,8 @@ mod routine;
 use std::time::Duration;
 
 use super::{
-    Action, Desktop, Ledge, Monitor, Pet, PetCommand, Point, Pose, ReactionInterval, Size, Speech,
-    WindowId,
+    Action, Desktop, InactivityTimeout, Ledge, Monitor, Pet, PetCommand, Point, Pose,
+    ReactionInterval, ReminderSettings, Size, Speech, WindowId,
 };
 
 fn at(milliseconds: u64) -> Duration {

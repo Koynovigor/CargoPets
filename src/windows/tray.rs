@@ -1,6 +1,7 @@
 use std::{
     io,
     sync::atomic::{AtomicU32, Ordering},
+    time::Duration,
 };
 
 use windows_sys::{
@@ -8,9 +9,10 @@ use windows_sys::{
         Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
         UI::{
             Shell::{
-                NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-                NIM_SETVERSION, NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
-                NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
+                NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_NOSOUND,
+                NIIF_RESPECT_QUIET_TIME, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
+                NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER,
+                Shell_NotifyIconGetRect, Shell_NotifyIconW,
             },
             WindowsAndMessaging::{
                 ChangeWindowMessageFilterEx, GetCursorPos, GetSystemMetrics, MSG, MSGFLT_ALLOW,
@@ -22,9 +24,10 @@ use windows_sys::{
     w,
 };
 
-use crate::text::resource;
-
-use crate::pet::Point;
+use crate::{
+    pet::{Point, Speech},
+    text::resource,
+};
 
 use super::{
     brand::{Icon, IconVariant},
@@ -67,6 +70,30 @@ pub(super) enum Event {
     Reveal,
     /// Открывает мини-меню действий у значка.
     CommandMenu(Point),
+}
+
+/// Отслеживает последнее показанное облачко напоминания.
+#[derive(Default)]
+pub(super) struct ReminderDelivery {
+    last_seen: Option<(Speech, Duration)>,
+}
+
+impl ReminderDelivery {
+    /// Возвращает новое напоминание при включённых системных уведомлениях.
+    ///
+    /// Отмечает облачко по виду и сроку закрытия даже при выключенных уведомлениях.
+    pub(super) fn next(
+        &mut self,
+        current: Option<(Speech, Duration)>,
+        enabled: bool,
+    ) -> Option<Speech> {
+        let (kind, _) = current?;
+        if self.last_seen == current {
+            return None;
+        }
+        self.last_seen = current;
+        enabled.then_some(kind)
+    }
 }
 
 /// Владеет значком и его регистрацией в области уведомлений.
@@ -122,6 +149,29 @@ impl Tray {
             }
         }
         self.icon = icon;
+        Ok(())
+    }
+
+    /// Передаёт текст напоминания Explorer для показа без звука с учётом настроек Windows.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку, если значок недоступен или Explorer отклонил запрос.
+    pub(super) fn notify_reminder(&self, kind: Speech) -> io::Result<()> {
+        if !self.registered {
+            return Err(io::Error::other(resource!(ERROR_TRAY_UNAVAILABLE)));
+        }
+        let data = NOTIFYICONDATAW {
+            uFlags: NIF_INFO,
+            dwInfoFlags: NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME,
+            szInfo: wide_text(kind.text()),
+            szInfoTitle: wide_text(resource!(APP_NAME)),
+            ..self.data()
+        };
+        // SAFETY: Структура и дескриптор окна действительны до возврата Shell_NotifyIconW.
+        if unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) } == 0 {
+            return Err(io::Error::other(resource!(ERROR_TRAY_UPDATE)));
+        }
         Ok(())
     }
 
@@ -184,28 +234,33 @@ impl Tray {
     }
 
     fn data(&self) -> NOTIFYICONDATAW {
-        let mut data = NOTIFYICONDATAW {
+        NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: self.window,
             uID: ID,
             uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP,
             uCallbackMessage: CALLBACK,
             hIcon: self.icon.handle(),
+            szTip: wide_text(resource!(APP_NAME)),
             ..NOTIFYICONDATAW::default()
-        };
-        let mut offset = 0;
-        for character in resource!(APP_NAME).chars() {
-            let mut buffer = [0; 2];
-            let units = character.encode_utf16(&mut buffer);
-            let end = offset + units.len();
-            if end >= data.szTip.len() {
-                break;
-            }
-            data.szTip[offset..end].copy_from_slice(units);
-            offset = end;
         }
-        data
     }
+}
+
+fn wide_text<const N: usize>(text: &str) -> [u16; N] {
+    let mut result = [0; N];
+    let mut offset = 0;
+    for character in text.chars() {
+        let mut encoded = [0; 2];
+        let units = character.encode_utf16(&mut encoded);
+        let end = offset + units.len();
+        if end >= N {
+            break;
+        }
+        result[offset..end].copy_from_slice(units);
+        offset = end;
+    }
+    result
 }
 
 fn load_icon(variant: IconVariant) -> io::Result<Icon> {
@@ -220,5 +275,38 @@ impl Drop for Tray {
             // SAFETY: Дескрипторы окна и значка ещё действительны.
             unsafe { Shell_NotifyIconW(NIM_DELETE, &self.data()) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reminder_is_sent_once_and_enabling_does_not_repeat_an_old_one() {
+        let mut delivery = ReminderDelivery::default();
+        let first = Some((Speech::Stretch, Duration::from_secs(72)));
+        assert_eq!(delivery.next(first, false), None);
+        assert_eq!(delivery.next(first, true), None);
+        let second = Some((Speech::Stretch, Duration::from_secs(132)));
+        assert_eq!(delivery.next(second, true), Some(Speech::Stretch));
+        assert_eq!(delivery.next(second, true), None);
+        let next = Some((Speech::RestEyes, Duration::from_secs(144)));
+        assert_eq!(delivery.next(next, true), Some(Speech::RestEyes));
+    }
+
+    #[test]
+    fn a_reminder_resuming_visibility_is_not_sent_again() {
+        let mut delivery = ReminderDelivery::default();
+        let first = Some((Speech::RestEyes, Duration::from_secs(72)));
+        assert_eq!(delivery.next(first, true), Some(Speech::RestEyes));
+        assert_eq!(delivery.next(None, true), None);
+        assert_eq!(delivery.next(first, true), None);
+    }
+
+    #[test]
+    fn notification_text_truncates_at_a_character_boundary_and_stays_terminated() {
+        assert_eq!(wide_text::<3>("A😀B"), [0x0041, 0, 0]);
+        assert_eq!(wide_text::<4>("A😀B"), [0x0041, 0xD83D, 0xDE00, 0]);
     }
 }

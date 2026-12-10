@@ -15,7 +15,10 @@ use windows_sys::{
     w,
 };
 
-use crate::pet::{ReactionInterval, Size};
+use crate::{
+    pet::{InactivityTimeout, ReactionInterval, ReminderSettings, Size, Speech},
+    text::Locale,
+};
 
 use super::brand::IconVariant;
 
@@ -23,6 +26,13 @@ const KEY: PCWSTR = w!("Software\\CargoPets");
 const SIZE: PCWSTR = w!("SizePercent");
 const ICON: PCWSTR = w!("IconVariant");
 const REACTION_INTERVAL: PCWSTR = w!("ReactionIntervalMinutes");
+const STRETCH_REMINDER: PCWSTR = w!("StretchReminder");
+const EYE_REMINDER: PCWSTR = w!("EyeReminder");
+const INACTIVITY_TIMEOUT: PCWSTR = w!("InactivityTimeoutMinutes");
+const INACTIVITY_PAUSE: PCWSTR = w!("InactivityPauseEnabled");
+const SYSTEM_NOTIFICATIONS: PCWSTR = w!("SystemReminderNotifications");
+const LANGUAGE: PCWSTR = w!("Language");
+const REMINDER_DISABLED: u32 = 1 << 31;
 
 /// Читает сохранённый размер текущего пользователя и при недоступности возвращает исходный.
 pub(super) fn load_size() -> Size {
@@ -50,6 +60,87 @@ pub(super) fn load_reaction_interval() -> ReactionInterval {
 /// Возвращает код ошибки реестра, если запись текущего пользователя недоступна.
 pub(super) fn save_reaction_interval(interval: ReactionInterval) -> io::Result<()> {
     save_dword(REACTION_INTERVAL, interval.minutes())
+}
+
+/// Загружает параметры одного напоминания или его исходные параметры.
+pub(super) fn load_reminder(kind: Speech) -> ReminderSettings {
+    load_dword(reminder_key(kind)).map_or_else(
+        || kind.default_settings(),
+        |value| ReminderSettings::new(value & REMINDER_DISABLED == 0, value & !REMINDER_DISABLED),
+    )
+}
+
+/// Сохраняет флажок и минуты одним значением реестра.
+pub(super) fn save_reminder(kind: Speech, settings: ReminderSettings) -> io::Result<()> {
+    let disabled = if settings.enabled {
+        0
+    } else {
+        REMINDER_DISABLED
+    };
+    save_dword(reminder_key(kind), settings.minutes() | disabled)
+}
+
+/// Параметры обоих напоминаний и общие настройки их показа.
+#[derive(Clone, Copy)]
+pub(super) struct BreakPreferences {
+    /// Настройки отдельных напоминаний в порядке `Speech::ALL`.
+    pub(super) reminders: [ReminderSettings; 2],
+    /// Время отсутствия ввода до паузы.
+    pub(super) inactivity: InactivityTimeout,
+    /// Приостанавливается ли отсчёт обоих напоминаний при отсутствии ввода.
+    pub(super) inactivity_pause: bool,
+    /// Дублирование облачка уведомлением Windows.
+    pub(super) notifications: bool,
+}
+
+impl BreakPreferences {
+    /// Загружает параметры текущего пользователя со значениями по умолчанию.
+    pub(super) fn load() -> Self {
+        Self {
+            reminders: Speech::ALL.map(load_reminder),
+            inactivity: load_dword(INACTIVITY_TIMEOUT)
+                .map_or(InactivityTimeout::DEFAULT, InactivityTimeout::from_minutes),
+            inactivity_pause: load_dword(INACTIVITY_PAUSE) != Some(0),
+            notifications: load_dword(SYSTEM_NOTIFICATIONS) != Some(0),
+        }
+    }
+
+    /// Возвращает порог для модели, если пауза при отсутствии ввода включена.
+    pub(super) fn inactivity_limit(self) -> Option<InactivityTimeout> {
+        self.inactivity_pause.then_some(self.inactivity)
+    }
+}
+
+/// Сохраняет время до паузы для обоих напоминаний.
+pub(super) fn save_inactivity(timeout: InactivityTimeout) -> io::Result<()> {
+    save_dword(INACTIVITY_TIMEOUT, timeout.minutes())
+}
+
+/// Сохраняет состояние паузы, оставляя выбранное время в реестре.
+pub(super) fn save_inactivity_pause(enabled: bool) -> io::Result<()> {
+    save_dword(INACTIVITY_PAUSE, u32::from(enabled))
+}
+
+/// Сохраняет настройку системных уведомлений.
+pub(super) fn save_notifications(enabled: bool) -> io::Result<()> {
+    save_dword(SYSTEM_NOTIFICATIONS, u32::from(enabled))
+}
+
+fn reminder_key(kind: Speech) -> PCWSTR {
+    match kind {
+        Speech::Stretch => STRETCH_REMINDER,
+        Speech::RestEyes => EYE_REMINDER,
+    }
+}
+
+/// Возвращает предпочитаемый язык интерфейса или использование языка Windows.
+pub(super) fn load_language() -> Option<Locale> {
+    load_dword(LANGUAGE).and_then(Locale::from_code)
+}
+
+/// Сохраняет язык интерфейса, используя ноль для автоматического выбора.
+pub(super) fn save_language(language: Option<Locale>) -> io::Result<()> {
+    save_dword(LANGUAGE, language.map_or(0, Locale::code))
 }
 
 /// Читает цвет значка, используя янтарный при отсутствующем или неизвестном значении.

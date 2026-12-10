@@ -13,7 +13,7 @@ These instructions apply throughout CargoPets.
 
 ## Rust and Cargo
 
-- Use Rust 2024 and the current stable toolchain through the commands in [README.md](README.md#проверки).
+- Use Rust 2024 and the current stable toolchain through the [validation commands](docs/agent-workflows/codex-validation-workflow.md#cargo-commands).
 - Change the edition or adopt nightly only when explicitly requested.
 - If the project adopts a minimum supported Rust version (MSRV), declare it in `package.rust-version`, document it in the README, and verify builds and tests on that version.
 - Treat `Cargo.toml` as the source for package settings, dependencies, and features.
@@ -33,7 +33,7 @@ These instructions apply throughout CargoPets.
   It lists the outward API, inputs, outputs, side effects, and extension points.
   Read the dependency implementation when changing its behavior, investigating a defect, or resolving an unclear contract.
 - Document exported symbols, including crate-internal module exports, with Rustdoc, the Rust equivalent of KDoc.
-  Keep the nearest README and Rustdoc current in the same change, review visibility against the declared contract, and run the [documented Rustdoc check](README.md#проверки).
+  Keep the nearest README and Rustdoc current in the same change, review visibility against the declared contract, and run the [documented Rustdoc check](docs/agent-workflows/codex-validation-workflow.md#cargo-commands).
 - Keep data flow one-way.
   Platform input becomes model actions, state changes in the model, and platform effects consume the resulting view.
   Keep operating-system and rendering dependencies out of the model.
@@ -44,6 +44,10 @@ These instructions apply throughout CargoPets.
   Keep the design tokens and their documented roles in sync and verify mouse and keyboard behavior on Windows.
 - Open the main settings window and show the pet on application launch.
   Keep the pet running when the main window closes, and keep the pet menu Settings page limited to size, hide, and restart.
+- Keep the main settings window resizable, with DPI-aware layout, scrolling, and keyboard navigation at narrow sizes.
+  Exercise controls in both one- and two-column layouts when the window changes.
+  Keep mouse scrolling independent of keyboard focus and verify that it cannot change settings values.
+  Leave the rendered settings window untouched when a wheel gesture cannot move the viewport.
 - Use visible taskbar tops as desktop supports under the same geometry rules as window tops.
   The jump command uses an in-place jump when no destination is reachable and waits for landing when issued midair.
 
@@ -83,6 +87,12 @@ These instructions apply throughout CargoPets.
 - Schedule frame updates only while handling input or playing a reaction.
   Use individual deadlines for random reactions, break reminders, and speech dismissal.
   Reuse rendering resources and update the window only when its position or visible frame changes.
+- Default the shared inactivity pause for break reminders to enabled with a 15-minute timeout.
+  Persist the toggle and timeout independently and keep the session lock and suspend pause in both modes.
+- Keep random reactions silent and give stretch and eye reminders independent settings and active-use countdowns.
+  Verify countdowns and simultaneous reminders with synthetic time through the model interface.
+- Use a user-configurable inactivity timeout for both countdowns and send at most one Windows notification for each displayed reminder when system notifications are enabled.
+  Keep the pet's reminder visible independently of the notification setting and verify timing and delivery with synthetic events.
 - Keep runtime dependencies and assets limited to what the application needs.
   For changes to input, rendering, or scheduling, check idle CPU time and working-set memory in a representative Windows run and record the conditions in [PLAN.md](PLAN.md).
 - Keep animation phases, frame requirements, anchors, and contact landmarks in the [animation catalog](assets/animation-catalog.json).
@@ -111,6 +121,8 @@ These instructions apply throughout CargoPets.
 - Keep application and installer copy in the [localization catalog](docs/localization.md), including any application-authored error details shown to users.
   The build resolves keys and checks Rust format arguments, and Windows tests exercise the resulting text and controls.
   Keep protocol identifiers, file names, and system or dependency error details under their existing ownership.
+- Ship complete translations for each supported language with English fallback for unsupported Windows UI languages.
+  Let users choose the language at installation and in the main settings, and preserve the saved choice during updates.
 - Keep the personal noncommercial use terms in English in [LICENSE](LICENSE), including the allowance for private local modifications and the restrictions on commercial use and redistribution.
   Keep the license notice and link near the top of the README so repository visitors see the restriction before the installation instructions.
   Keep the README summary and Cargo license file declaration aligned with the license, and verify that the license is included in Cargo's package file list when licensing or packaging changes.
@@ -121,8 +133,10 @@ These instructions apply throughout CargoPets.
   State its scope, enforcement or verification, and any relevant rationale or exceptions.
   Revise the existing rule and its linked instructions when a constraint changes.
 - Update the owner of every changed contract in the same change, including the README for setup and usage and rustdoc for public APIs.
-- Keep the root README a concise public entry point.
-  Lead with the application's purpose and a verified installation path, then cover current controls, support, and links to developer documentation.
+- Keep both root READMEs focused on people installing and using the app.
+  Lead with the application's purpose and a verified installation path, then cover current controls and support.
+  Keep contributor validation commands in the validation workflow.
+- Refer to the desktop pet without naming its species in public copy or UI translations.
   Keep platform requirements, preview assets, and download claims aligned with the checkout and published artifacts.
 - Keep task progress, verification results, blockers, and handoff in [PLAN.md](PLAN.md).
   Keep reusable project facts in the document that owns them.

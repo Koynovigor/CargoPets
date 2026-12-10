@@ -60,44 +60,50 @@ fn windows_version(version: &str) -> io::Result<u64> {
 }
 
 fn embed_text() -> io::Result<()> {
-    const BASE: &str = "resources/ru.properties";
-    println!("cargo:rerun-if-changed={BASE}");
-    println!("cargo:rerun-if-env-changed=CARGOPETS_LOCALE");
-    let locale = match env::var("CARGOPETS_LOCALE") {
-        Ok(locale) => locale,
-        Err(env::VarError::NotPresent) => String::from("ru"),
+    const LOCALES: [(&str, &str); 7] = [
+        ("ru", "Ru"),
+        ("en", "En"),
+        ("de", "De"),
+        ("es", "Es"),
+        ("fr", "Fr"),
+        ("ja", "Ja"),
+        ("zh-CN", "ZhCn"),
+    ];
+    const LOCALE_ENV: &str = "CARGOPETS_LOCALE";
+    println!("cargo:rerun-if-env-changed={LOCALE_ENV}");
+    let build_locale = match env::var(LOCALE_ENV) {
+        Ok(locale) => {
+            let (_, variant) = LOCALES
+                .iter()
+                .find(|(tag, _)| tag.eq_ignore_ascii_case(&locale))
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            "{LOCALE_ENV}: {locale:?}; допустимы en, ru, de, es, fr, ja, zh-CN"
+                        ),
+                    )
+                })?;
+            Some(*variant)
+        }
+        Err(env::VarError::NotPresent) => None,
         Err(error) => return Err(io::Error::other(error)),
     };
-    if !locale
-        .split('-')
-        .all(|part| !part.is_empty() && part.bytes().all(|c| c.is_ascii_alphanumeric()))
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "CARGOPETS_LOCALE",
-        ));
-    }
-    let base = fs::read_to_string(BASE)?;
-    let translation = if locale == "ru" {
-        None
-    } else {
-        let path = format!("resources/{locale}.properties");
-        println!("cargo:rerun-if-changed={path}");
-        Some(
+    let files = LOCALES
+        .iter()
+        .map(|(tag, _)| {
+            let path = format!("resources/{tag}.properties");
+            println!("cargo:rerun-if-changed={path}");
             fs::read_to_string(&path)
-                .map_err(|error| io::Error::other(format!("{path}: {error}")))?,
-        )
-    };
-    let mut output = String::from(concat!(
-        "/// Возвращает встроенную строку по ключу, при необходимости в UTF-16 для Win32.\n",
-        "macro_rules! resource {\n",
-    ));
-    for (key, value) in text_catalog::resolve(&base, translation.as_deref())? {
-        output.push_str(&format!(
-            "    ({key}) => {{ {value:?} }};\n    (wide {key}) => {{ ::windows_sys::w!({value:?}) }};\n",
-        ));
-    }
-    output.push_str("}\npub(crate) use resource;\n");
+                .map_err(|error| io::Error::new(error.kind(), format!("{path}: {error}")))
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let catalogs: Vec<_> = LOCALES
+        .iter()
+        .zip(&files)
+        .map(|(&(tag, variant), source)| (tag, variant, source.as_str()))
+        .collect();
+    let output = text_catalog::generate(&catalogs, build_locale)?;
     let out =
         env::var_os("OUT_DIR").ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "OUT_DIR"))?;
     fs::write(PathBuf::from(out).join("text_resources.rs"), output)

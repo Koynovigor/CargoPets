@@ -17,12 +17,12 @@ use windows_sys::{
 };
 
 use crate::{
-    pet::{ReactionInterval, Size},
+    pet::{InactivityTimeout, ReactionInterval, ReminderSettings, Size, Speech},
     text::{resource, wide},
     windows::{brand::IconVariant, last_error, update::Status as UpdateStatus},
 };
 
-use super::{Content, INTERVAL_SLIDER, INTERVAL_VALUE, SLIDER, VALUE, design};
+use super::{Content, INTERVAL_SLIDER, INTERVAL_VALUE, SLIDER, VALUE, dashboard, design};
 
 /// Тип ползунка и его параметры.
 #[derive(Clone, Copy)]
@@ -31,6 +31,10 @@ pub(super) enum Slider {
     Size,
     /// Период случайных действий в минутах.
     ReactionInterval,
+    /// Интервал одного напоминания.
+    Reminder(Speech),
+    /// Время отсутствия ввода перед паузой напоминаний.
+    Inactivity,
 }
 
 impl Slider {
@@ -39,6 +43,9 @@ impl Slider {
         match self {
             Self::Size => (SLIDER, VALUE),
             Self::ReactionInterval => (INTERVAL_SLIDER, INTERVAL_VALUE),
+            Self::Reminder(Speech::Stretch) => dashboard::STRETCH_IDS,
+            Self::Reminder(Speech::RestEyes) => dashboard::EYES_IDS,
+            Self::Inactivity => dashboard::INACTIVITY_IDS,
         }
     }
 
@@ -47,6 +54,9 @@ impl Slider {
         match self {
             Self::Size => resource!(PET_SIZE),
             Self::ReactionInterval => resource!(REACTION_INTERVAL),
+            Self::Reminder(Speech::Stretch) => resource!(REMINDER_STRETCH_TITLE),
+            Self::Reminder(Speech::RestEyes) => resource!(REMINDER_EYES_TITLE),
+            Self::Inactivity => resource!(INACTIVITY_TIMEOUT),
         }
     }
 
@@ -57,14 +67,22 @@ impl Slider {
             Self::ReactionInterval => {
                 [ReactionInterval::MIN_MINUTES, ReactionInterval::MAX_MINUTES]
             }
+            Self::Reminder(_) => [ReminderSettings::MIN_MINUTES, ReminderSettings::MAX_MINUTES],
+            Self::Inactivity => [
+                InactivityTimeout::MIN_MINUTES,
+                InactivityTimeout::MAX_MINUTES,
+            ],
         }
     }
 
     /// Форматирует число с единицей измерения.
     pub(super) fn value_text(self, value: u32) -> String {
         match self {
-            Self::Size => format!(resource!(SIZE_VALUE), percent = value),
-            Self::ReactionInterval => format!(resource!(REACTION_INTERVAL_VALUE), minutes = value),
+            Self::Size => resource!(format SIZE_VALUE, percent = value),
+            Self::ReactionInterval | Self::Inactivity => {
+                resource!(format REACTION_INTERVAL_VALUE, minutes = value)
+            }
+            Self::Reminder(_) => resource!(format REMINDER_INTERVAL_VALUE, minutes = value),
         }
     }
 
@@ -85,7 +103,7 @@ impl Slider {
 pub(super) fn prepare_controls(content: &Content) -> io::Result<()> {
     if matches!(
         content,
-        Content::Settings { .. } | Content::QuickSettings { .. }
+        Content::Settings(_) | Content::QuickSettings { .. }
     ) {
         let controls = INITCOMMONCONTROLSEX {
             dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,

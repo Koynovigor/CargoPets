@@ -56,19 +56,24 @@ Write-Output 'Portable launch passed without creating an installation entry or s
 
 $previousPreferences = Test-Path $preferences
 $previousVariant = Get-ItemPropertyValue $preferences -Name IconVariant -ErrorAction SilentlyContinue
+$previousLanguage = Get-ItemPropertyValue $preferences -Name Language -ErrorAction SilentlyContinue
 try {
   if (!(Test-Path $preferences)) { New-Item -Path $preferences | Out-Null }
+  Remove-ItemProperty $preferences -Name Language -ErrorAction SilentlyContinue
   $shell = New-Object -ComObject WScript.Shell
   foreach ($variant in 0, 1) {
     $color = @('amber', 'purple')[$variant]
     New-ItemProperty -Path $preferences -Name IconVariant -Value $variant -PropertyType DWord -Force | Out-Null
-    $installArguments = $arguments
+    $installArguments = $arguments + '/LANG=japanese'
     if ($variant -eq 1) {
       Set-Content -LiteralPath $binary -Value 'Previous installation'
-      $installArguments = $quiet + "/DIR=`"$redirected`""
+      $installArguments = $quiet + "/DIR=`"$redirected`"" + '/LANG=french'
     }
     $setup = Start-Process -WindowStyle Hidden $SetupPath -ArgumentList ($installArguments + '/TASKS=desktopicon,startmenuicon') -Wait -PassThru
     if ($setup.ExitCode -ne 0) { throw "Setup failed ($($setup.ExitCode))." }
+    if ((Get-ItemPropertyValue $preferences -Name Language) -ne 6) {
+      throw 'Setup did not set Japanese on first install or failed to preserve it on update.'
+    }
     if (Test-Path -LiteralPath $redirected) { throw 'Setup moved the existing installation.' }
     if ((Get-FileHash $binary).Hash -ne $expected) { throw 'Installed executable does not match the build.' }
     $entry = Get-ItemProperty -LiteralPath $registration
@@ -88,9 +93,10 @@ try {
   $portable = (New-Item -ItemType Directory (Join-Path $workspace 'portable update')).FullName
   $portableBinary = Join-Path $portable 'CargoPets.exe'
   Set-Content -LiteralPath $portableBinary -Value 'Previous portable version'
-  $setup = Start-Process -WindowStyle Hidden $SetupPath -ArgumentList ($quiet + '/CARGOPETSUPDATE=1' + "/DIR=`"$portable`"") -Wait -PassThru
+  $setup = Start-Process -WindowStyle Hidden $SetupPath -ArgumentList ($quiet + '/CARGOPETSUPDATE=1' + '/LANG=english' + "/DIR=`"$portable`"") -Wait -PassThru
   if ($setup.ExitCode -ne 0 -or (Get-FileHash $portableBinary).Hash -ne $expected) { throw 'Portable update failed.' }
   if ((Get-ChildItem -LiteralPath $portable -Force).Count -ne 1) { throw 'Portable update installed additional files.' }
+  if ((Get-ItemPropertyValue $preferences -Name Language) -ne 6) { throw 'Portable update changed the selected language.' }
   foreach ($path in $shortcut, $startMenu) {
     if ($shell.CreateShortcut($path).TargetPath -ne $binary) { throw 'Portable update changed the registered installation shortcuts.' }
   }
@@ -110,7 +116,7 @@ try {
   if ((Get-ItemPropertyValue $runEntry -Name CargoPets -ErrorAction SilentlyContinue) -cne $previousStartup) {
     throw 'The verification changed the startup entry for a separate CargoPets copy.'
   }
-  Write-Output 'Setup registration, shortcut launch, both updates and uninstallation passed.'
+  Write-Output 'Setup registration, shortcut launch, language selection, both updates and uninstallation passed.'
 } finally {
   $uninstallerPath = Join-Path $installed 'unins000.exe'
   if ((Test-Path -LiteralPath $uninstallerPath) -and (Test-Path -LiteralPath $registration)) {
@@ -120,8 +126,13 @@ try {
     New-ItemProperty $preferences -Name IconVariant -Value $previousVariant -PropertyType DWord -Force | Out-Null
   } elseif (Test-Path $preferences) {
     Remove-ItemProperty $preferences -Name IconVariant -ErrorAction SilentlyContinue
-    if (!$previousPreferences -and !(Get-Item $preferences).Property) {
-      Remove-Item -LiteralPath $preferences
-    }
+  }
+  if ($null -ne $previousLanguage) {
+    New-ItemProperty $preferences -Name Language -Value $previousLanguage -PropertyType DWord -Force | Out-Null
+  } elseif (Test-Path $preferences) {
+    Remove-ItemProperty $preferences -Name Language -ErrorAction SilentlyContinue
+  }
+  if (!$previousPreferences -and (Test-Path $preferences) -and !(Get-Item $preferences).Property) {
+    Remove-Item -LiteralPath $preferences
   }
 }

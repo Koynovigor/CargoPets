@@ -48,12 +48,13 @@ fn queued_session_input_does_not_postpone_a_due_random_reaction() {
             0
         );
     }
-    update_due_usage(&mut pet, &mut usage, deadline);
-    pet.update(Action::SetDesktop(desktop()), deadline);
-    let view = pet.view(deadline + Duration::from_millis(100));
+    let epoch = Instant::now() - deadline;
+    let now = update_due_usage(&mut pet, &mut usage, epoch);
+    pet.update(Action::SetDesktop(desktop()), now);
+    let view = pet.view(now + Duration::from_millis(100));
     assert!(view.frame.pose != crate::pet::Pose::Idle || view.speech.is_some());
-    pet.update(Action::Tick, deadline + Duration::from_secs(20));
-    assert_eq!(pet.wake_at(), Some(Duration::from_secs(360)));
+    pet.update(Action::Tick, now + Duration::from_secs(20));
+    assert_eq!(pet.wake_at(), Some(now + deadline));
 }
 
 #[test]
@@ -75,7 +76,7 @@ fn a_reminder_bubble_appears_above_the_pet_without_stealing_focus_and_clears() {
         owner.0,
         &mut surface,
         frame,
-        Some(crate::pet::Speech::Stretch),
+        Some(crate::pet::Speech::Stretch.text()),
         None,
         false,
     )
@@ -109,7 +110,7 @@ fn a_reminder_bubble_appears_above_the_pet_without_stealing_focus_and_clears() {
         owner.0,
         &mut surface,
         large,
-        Some(crate::pet::Speech::Stretch),
+        Some(crate::pet::Speech::Stretch.text()),
         None,
         false,
     )
@@ -142,7 +143,7 @@ fn a_speech_bubble_grows_for_wrapped_text_and_shrinks_for_a_short_reply() {
             owner.0,
             &mut surface,
             frame,
-            Some(crate::pet::Speech::Line(line)),
+            Some(line),
             None,
             false,
         )
@@ -221,7 +222,7 @@ fn a_bubble_near_the_top_edge_leaves_the_context_menu_accessible() {
         owner.0,
         &mut surface,
         frame,
-        Some(crate::pet::Speech::RestEyes),
+        Some(crate::pet::Speech::RestEyes.text()),
         Some(panel.placement()),
         false,
     )
@@ -278,12 +279,7 @@ fn a_context_menu_opened_at_the_screen_corner_leaves_the_pet_uncovered() {
 
     panel
         .replace(
-            settings(
-                Size::NORMAL,
-                ReactionInterval::DEFAULT,
-                true,
-                update::Status::Check,
-            ),
+            Content::QuickSettings { size: Size::NORMAL },
             IconVariant::Amber,
         )
         .unwrap();

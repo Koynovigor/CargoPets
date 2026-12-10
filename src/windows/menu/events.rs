@@ -7,23 +7,32 @@ use windows_sys::Win32::{
         TRANSPARENT,
     },
     UI::{
-        Controls::{DRAWITEMSTRUCT, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, TB_ENDTRACK},
+        Controls::{
+            BST_CHECKED, DRAWITEMSTRUCT, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, ODT_COMBOBOX,
+            TB_ENDTRACK, TB_THUMBTRACK,
+        },
         Input::KeyboardAndMouse::{IsWindowEnabled, VK_ESCAPE},
         WindowsAndMessaging::{
-            BN_CLICKED, DefWindowProcW, GW_OWNER, GetDlgCtrlID, GetDlgItem, GetWindow, IsChild,
+            BM_GETCHECK, BN_CLICKED, BS_OWNERDRAW, BS_TYPEMASK, CB_GETCURSEL, CB_GETDROPPEDSTATE,
+            CB_GETITEMDATA, CBN_CLOSEUP, CBN_DROPDOWN, CBN_SELCHANGE, CBN_SELENDOK, DefWindowProcW,
+            GW_OWNER, GWL_STYLE, GetDlgCtrlID, GetDlgItem, GetWindow, GetWindowLongPtrW, IsChild,
             MSG, PostMessageW, SendMessageW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CLOSE,
-            WM_COMMAND, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_HSCROLL, WM_KEYDOWN, WM_NOTIFY,
-            WM_PAINT, WM_PRINTCLIENT,
+            WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DRAWITEM,
+            WM_HSCROLL, WM_KEYDOWN, WM_NOTIFY, WM_PAINT, WM_PRINTCLIENT,
         },
     },
 };
 
-use crate::pet::{ReactionInterval, Size};
+use crate::{
+    pet::{InactivityTimeout, ReactionInterval, ReminderSettings, Size, Speech},
+    text::Locale,
+};
 
 use super::{
     ACTIVITIES_BUTTON, APP_SETTINGS_BUTTON, AUTOSTART, CLOSE_BUTTON, DISMISS_UPDATE_BUTTON,
-    ICON_BUTTON, INTERVAL_SLIDER, INTERVAL_VALUE, OPEN_BUTTON, PRIMARY_UPDATE_BUTTON,
-    RESTART_BUTTON, SETTINGS_BUTTON, SLIDER, Slider, TBM_GETPOS, UPDATE_BUTTON, VALUE, VISIBILITY,
+    ICON_BUTTON, INTERVAL_VALUE, OPEN_BUTTON, PRIMARY_UPDATE_BUTTON, RESTART_BUTTON,
+    SETTINGS_BUTTON, Slider, TBM_GETPOS, UPDATE_BUTTON, VALUE, VISIBILITY, combo_skin,
+    dashboard::{self, EYES_TOGGLE, INACTIVITY_TOGGLE, LANGUAGE, LICENSE, STRETCH_TOGGLE},
     design,
 };
 
@@ -38,9 +47,19 @@ const TOGGLE_ICON: usize = 8;
 const OPEN_ACTIVITIES: usize = 9;
 const UPDATE: usize = 10;
 const OPEN_APP: usize = 11;
+const OPEN_LICENSE: usize = 12;
+const NOTIFICATIONS_DISABLED: usize = 13;
+const NOTIFICATIONS_ENABLED: usize = 14;
+const INACTIVITY_PAUSE_DISABLED: usize = 15;
+const INACTIVITY_PAUSE_ENABLED: usize = 16;
 const COMMIT_SIZE: usize = 0x100;
 const ACTIVITY_MESSAGE: usize = 0x200;
 const INTERVAL_MESSAGE: usize = 0x400;
+const REMINDER_INTERVAL: usize = 0x800;
+const REMINDER_TOGGLE: usize = 0x1000;
+const LANGUAGE_CHOICE: usize = 0x2000;
+const INACTIVITY_MESSAGE: usize = 0x4000;
+const EYE_REMINDER: usize = 0x80;
 /// Сообщение с действием контрола и HWND отправителя.
 pub(super) const MESSAGE: u32 = WM_APP + 1;
 
@@ -52,6 +71,20 @@ pub(in crate::windows) enum Event {
     CommitSize(Size),
     /// Передаёт выбранный период случайных действий в минутах.
     SetReactionInterval(ReactionInterval),
+    /// Передаёт новый интервал заданного напоминания.
+    SetReminderInterval(Speech, u32),
+    /// Включает или отключает выбранное напоминание.
+    SetReminderEnabled(Speech, bool),
+    /// Меняет время до паузы напоминаний при отсутствии ввода.
+    SetInactivityTimeout(InactivityTimeout),
+    /// Включает или отключает общую паузу напоминаний при отсутствии ввода.
+    SetInactivityPause(bool),
+    /// Меняет отправку системных уведомлений о перерывах.
+    SetNotifications(bool),
+    /// Выбирает язык интерфейса или использование языка Windows.
+    SetLanguage(Option<Locale>),
+    /// Открывает условия лицензии.
+    OpenLicense,
     /// Закрытие панели с сохранением последнего выбранного размера.
     Dismiss,
     /// Переключение автозапуска текущего пользователя.
@@ -123,6 +156,35 @@ pub(super) fn event(window: HWND, message: &MSG) -> Option<Event> {
             OPEN_ACTIVITIES => Some(Event::OpenActivities),
             RESTART => Some(Event::Restart),
             CLOSE => Some(Event::Close),
+            OPEN_LICENSE => Some(Event::OpenLicense),
+            NOTIFICATIONS_DISABLED => Some(Event::SetNotifications(false)),
+            NOTIFICATIONS_ENABLED => Some(Event::SetNotifications(true)),
+            INACTIVITY_PAUSE_DISABLED => Some(Event::SetInactivityPause(false)),
+            INACTIVITY_PAUSE_ENABLED => Some(Event::SetInactivityPause(true)),
+            value if value & INACTIVITY_MESSAGE != 0 => {
+                let minutes = (value ^ INACTIVITY_MESSAGE) as u32;
+                (InactivityTimeout::MIN_MINUTES..=InactivityTimeout::MAX_MINUTES)
+                    .contains(&minutes)
+                    .then(|| Event::SetInactivityTimeout(InactivityTimeout::from_minutes(minutes)))
+            }
+            value if value & LANGUAGE_CHOICE != 0 => {
+                let code = (value ^ LANGUAGE_CHOICE) as u32;
+                if code == 0 {
+                    Some(Event::SetLanguage(None))
+                } else {
+                    Locale::from_code(code).map(|locale| Event::SetLanguage(Some(locale)))
+                }
+            }
+            value if value & REMINDER_TOGGLE != 0 => Some(Event::SetReminderEnabled(
+                reminder_from_message(value),
+                value & 1 != 0,
+            )),
+            value if value & REMINDER_INTERVAL != 0 => {
+                let minutes = (value & !(REMINDER_INTERVAL | EYE_REMINDER)) as u32;
+                (ReminderSettings::MIN_MINUTES..=ReminderSettings::MAX_MINUTES)
+                    .contains(&minutes)
+                    .then(|| Event::SetReminderInterval(reminder_from_message(value), minutes))
+            }
             value if value & INTERVAL_MESSAGE != 0 => {
                 let minutes = u32::try_from(value ^ INTERVAL_MESSAGE).ok()?;
                 (ReactionInterval::MIN_MINUTES..=ReactionInterval::MAX_MINUTES)
@@ -149,10 +211,42 @@ pub(super) fn event(window: HWND, message: &MSG) -> Option<Event> {
     }
     // SAFETY: Оба HWND принадлежат текущему потоку и проверяются до обработки сообщения.
     let inside = message.hwnd == window || unsafe { IsChild(window, message.hwnd) } != 0;
-    if inside && message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE as WPARAM {
+    if inside
+        && message.message == WM_KEYDOWN
+        && message.wParam == VK_ESCAPE as WPARAM
+        && !language_dropdown_open(window)
+    {
         return Some(Event::Dismiss);
     }
     None
+}
+
+fn slider_for_id(id: i32) -> Option<Slider> {
+    [
+        Slider::Size,
+        Slider::ReactionInterval,
+        Slider::Reminder(Speech::Stretch),
+        Slider::Reminder(Speech::RestEyes),
+        Slider::Inactivity,
+    ]
+    .into_iter()
+    .find(|slider| slider.ids().0 == id)
+}
+
+fn reminder_from_message(value: usize) -> Speech {
+    if value & EYE_REMINDER == 0 {
+        Speech::Stretch
+    } else {
+        Speech::RestEyes
+    }
+}
+
+fn language_dropdown_open(window: HWND) -> bool {
+    // SAFETY: Список, если есть, принадлежит текущему потоку окна.
+    unsafe {
+        let combo = GetDlgItem(window, LANGUAGE);
+        !combo.is_null() && SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0) != 0
+    }
 }
 
 fn post(window: HWND, event: usize) {
@@ -196,10 +290,8 @@ pub(super) unsafe extern "system" fn panel_proc(
             }
             // SAFETY: WM_HSCROLL дочернего trackbar несёт его HWND в lparam.
             let id = unsafe { GetDlgCtrlID(control) };
-            let slider = match id {
-                SLIDER => Slider::Size,
-                INTERVAL_SLIDER => Slider::ReactionInterval,
-                _ => return 0,
+            let Some(slider) = slider_for_id(id) else {
+                return 0;
             };
             // SAFETY: Оба HWND действительны, GetDlgItem проверяет контрол текущей панели.
             let value = unsafe {
@@ -214,14 +306,49 @@ pub(super) unsafe extern "system" fn panel_proc(
             slider.set_value(hwnd, value);
             let event = match slider {
                 Slider::ReactionInterval => INTERVAL_MESSAGE,
+                Slider::Reminder(_) | Slider::Inactivity
+                    if wparam & 0xFFFF == TB_THUMBTRACK as usize =>
+                {
+                    return 0;
+                }
+                Slider::Reminder(Speech::Stretch) => REMINDER_INTERVAL,
+                Slider::Reminder(Speech::RestEyes) => REMINDER_INTERVAL | EYE_REMINDER,
+                Slider::Inactivity => INACTIVITY_MESSAGE,
                 Slider::Size if wparam & 0xFFFF == TB_ENDTRACK as usize => COMMIT_SIZE,
                 Slider::Size => 0,
             };
             post(hwnd, value as usize | event);
             0
         }
-        WM_COMMAND if (wparam >> 16) & 0xFFFF == BN_CLICKED as WPARAM => {
-            match (wparam & 0xFFFF) as i32 {
+        WM_COMMAND => {
+            let id = (wparam & 0xFFFF) as i32;
+            let notification = ((wparam >> 16) & 0xFFFF) as u32;
+            if id == LANGUAGE {
+                if matches!(notification, CBN_DROPDOWN | CBN_CLOSEUP) {
+                    // SAFETY: HWND списка передаётся нативным уведомлением CBN_*.
+                    unsafe { InvalidateRect(lparam as HWND, null(), 0) };
+                }
+                if notification == CBN_SELENDOK
+                    || (notification == CBN_SELCHANGE && !language_dropdown_open(hwnd))
+                {
+                    // SAFETY: Список является дочерним контролом окна, данные элемента числовые.
+                    unsafe {
+                        let combo = GetDlgItem(hwnd, LANGUAGE);
+                        let selected = SendMessageW(combo, CB_GETCURSEL, 0, 0);
+                        if selected >= 0 {
+                            let code = SendMessageW(combo, CB_GETITEMDATA, selected as WPARAM, 0);
+                            if code >= 0 {
+                                post(hwnd, LANGUAGE_CHOICE | code as usize);
+                            }
+                        }
+                    }
+                }
+                return 0;
+            }
+            if notification != BN_CLICKED {
+                return 0;
+            }
+            match id {
                 AUTOSTART => post(hwnd, TOGGLE),
                 ICON_BUTTON => post(hwnd, TOGGLE_ICON),
                 UPDATE_BUTTON | PRIMARY_UPDATE_BUTTON => post(hwnd, UPDATE),
@@ -233,6 +360,30 @@ pub(super) unsafe extern "system" fn panel_proc(
                 ACTIVITIES_BUTTON => post(hwnd, OPEN_ACTIVITIES),
                 RESTART_BUTTON => post(hwnd, RESTART),
                 CLOSE_BUTTON => post(hwnd, CLOSE),
+                LICENSE => post(hwnd, OPEN_LICENSE),
+                dashboard::NOTIFICATIONS | INACTIVITY_TOGGLE => {
+                    // SAFETY: Флажок принадлежит текущему окну.
+                    let checked = unsafe {
+                        SendMessageW(GetDlgItem(hwnd, id), BM_GETCHECK, 0, 0)
+                            == BST_CHECKED as isize
+                    };
+                    let code = match (id == INACTIVITY_TOGGLE, checked) {
+                        (true, true) => INACTIVITY_PAUSE_ENABLED,
+                        (true, false) => INACTIVITY_PAUSE_DISABLED,
+                        (false, true) => NOTIFICATIONS_ENABLED,
+                        (false, false) => NOTIFICATIONS_DISABLED,
+                    };
+                    post(hwnd, code);
+                }
+                STRETCH_TOGGLE | EYES_TOGGLE => {
+                    // SAFETY: Флажок принадлежит текущей панели, BM_GETCHECK возвращает его состояние.
+                    let checked = unsafe {
+                        SendMessageW(GetDlgItem(hwnd, id), BM_GETCHECK, 0, 0)
+                            == BST_CHECKED as isize
+                    };
+                    let kind = if id == EYES_TOGGLE { EYE_REMINDER } else { 0 };
+                    post(hwnd, REMINDER_TOGGLE | kind | usize::from(checked));
+                }
                 id => {
                     let control = lparam as HWND;
                     // SAFETY: Оконная процедура проверяет код и дочерний HWND на потоке окна.
@@ -253,33 +404,69 @@ pub(super) unsafe extern "system" fn panel_proc(
             design::paint_surface(hwnd, wparam as _);
             0
         }
+        WM_CTLCOLORBTN => {
+            // SAFETY: HWND и HDC принадлежат нативной кнопке на срок вызова.
+            unsafe {
+                let style = GetWindowLongPtrW(lparam as HWND, GWL_STYLE);
+                if style & BS_TYPEMASK as isize != BS_OWNERDRAW as isize {
+                    return DefWindowProcW(hwnd, message, wparam, lparam);
+                }
+                SetDCBrushColor(wparam as _, design::SURFACE);
+                GetStockObject(DC_BRUSH) as LRESULT
+            }
+        }
+        // SAFETY: Это единственный выпадающий список панели, wparam содержит его HDC.
+        WM_CTLCOLORLISTBOX if unsafe { !GetDlgItem(hwnd, LANGUAGE).is_null() } => {
+            combo_skin::list_background(wparam as _)
+        }
         WM_CTLCOLORSTATIC => {
-            // SAFETY: Сообщение несёт HDC и HWND дочернего статического текста.
+            // SAFETY: Сообщение несёт HDC и HWND дочернего контрола.
             unsafe {
                 let dc = wparam as _;
-                let color = if matches!(GetDlgCtrlID(lparam as HWND), VALUE | INTERVAL_VALUE) {
+                let id = GetDlgCtrlID(lparam as HWND);
+                if matches!(
+                    id,
+                    STRETCH_TOGGLE | EYES_TOGGLE | INACTIVITY_TOGGLE | dashboard::NOTIFICATIONS
+                ) && design::high_contrast_enabled()
+                {
+                    return DefWindowProcW(hwnd, message, wparam, lparam);
+                }
+                let color = if matches!(id, VALUE | INTERVAL_VALUE)
+                    || id == dashboard::STRETCH_IDS.1
+                    || id == dashboard::EYES_IDS.1
+                    || id == dashboard::INACTIVITY_IDS.1
+                {
                     design::ACCENT
+                } else if id == dashboard::DESCRIPTION {
+                    design::DESCRIPTION_COLOR
                 } else {
                     design::TEXT
                 };
                 SetTextColor(dc, color);
                 SetBkMode(dc, TRANSPARENT as i32);
-                SetDCBrushColor(dc, design::SURFACE);
+                let background = if matches!(id, dashboard::TITLE | dashboard::DESCRIPTION) {
+                    design::BRAND_SURFACE
+                } else {
+                    design::SURFACE
+                };
+                SetDCBrushColor(dc, background);
                 GetStockObject(DC_BRUSH) as LRESULT
             }
         }
         WM_DRAWITEM if lparam != 0 => {
             // SAFETY: Win32 передаёт действительный DRAWITEMSTRUCT на время оконного вызова.
             let item = unsafe { &*(lparam as *const DRAWITEMSTRUCT) };
-            design::paint_button(item, item.CtlID == PRIMARY_UPDATE_BUTTON as u32);
+            if item.CtlType == ODT_COMBOBOX {
+                combo_skin::paint_item(item);
+            } else {
+                design::paint_button(item, item.CtlID == PRIMARY_UPDATE_BUTTON as u32);
+            }
             1
         }
         WM_NOTIFY if lparam != 0 => {
             // SAFETY: WM_NOTIFY даёт NMHDR, а NM_CUSTOMDRAW начинается с заголовка NMHDR.
             let header = unsafe { &*(lparam as *const NMHDR) };
-            if (header.idFrom == SLIDER as usize || header.idFrom == INTERVAL_SLIDER as usize)
-                && header.code == NM_CUSTOMDRAW
-            {
+            if header.code == NM_CUSTOMDRAW && slider_for_id(header.idFrom as i32).is_some() {
                 return design::paint_slider(unsafe { &*(lparam as *const NMCUSTOMDRAW) });
             }
             0

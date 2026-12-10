@@ -8,10 +8,12 @@ mod physics;
 mod routine;
 mod traversal;
 
+use std::time::Duration;
+
 pub(crate) use animation::Pose;
 pub(crate) use model::Pet;
 pub(crate) use physics::{Desktop, Ledge, Monitor, Side, WindowId};
-pub(crate) use routine::{ReactionInterval, Speech};
+pub(crate) use routine::{InactivityTimeout, ReactionInterval, ReminderSettings, Speech};
 
 // Координаты опоры лап в исходном холсте совпадают у всех поз.
 const PAWS_X: i32 = 68;
@@ -114,6 +116,10 @@ pub(crate) enum Action {
     Resize(Size),
     /// Устанавливает период случайных действий и начинает новый отсчёт при его изменении.
     SetReactionInterval(ReactionInterval),
+    /// Заменяет параметры одного напоминания и при изменении начинает его отсчёт заново.
+    SetReminder(Speech, ReminderSettings),
+    /// Меняет время до паузы обоих напоминаний или отключает паузу при отсутствии ввода.
+    SetInactivityPause(Option<InactivityTimeout>),
     /// Показывает или скрывает питомца в текущем сеансе.
     SetVisible(bool),
     /// Заменяет геометрию опор снимком рабочего стола.
@@ -175,8 +181,8 @@ pub(crate) struct View {
     pub(in crate::pet) activity_active: bool,
     /// Видимый реквизит и временные эффекты.
     pub(crate) props: Props,
-    /// Видимая реплика с ограниченным сроком показа.
-    pub(crate) speech: Option<Speech>,
+    /// Видимое напоминание и срок окончания его показа от общей точки отсчёта.
+    pub(crate) speech: Option<(Speech, Duration)>,
 }
 
 #[cfg(test)]

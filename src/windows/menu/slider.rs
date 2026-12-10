@@ -9,9 +9,9 @@ use windows_sys::{
             Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture, SetFocus},
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::{
-                GetClientRect, GetParent, GetPropW, RemovePropW, SendMessageW, SetPropW,
-                WM_CANCELMODE, WM_CAPTURECHANGED, WM_HSCROLL, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-                WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY,
+                DefWindowProcW, GetClientRect, GetParent, GetPropW, RemovePropW, SendMessageW,
+                SetPropW, WM_CANCELMODE, WM_CAPTURECHANGED, WM_HSCROLL, WM_LBUTTONDBLCLK,
+                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY,
             },
         },
     },
@@ -72,6 +72,10 @@ unsafe extern "system" fn handle(
     // SAFETY: Win32 передаёт Box<Drag> текущего контрола до его удаления в WM_NCDESTROY.
     let dragging = unsafe { (*drag).get().is_some() };
     match message {
+        WM_MOUSEWHEEL => {
+            // SAFETY: DefWindowProcW передаёт исходное сообщение родительскому окну.
+            return unsafe { DefWindowProcW(control, message, wparam, lparam) };
+        }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             // SAFETY: Контрол принадлежит этому потоку и получает фокус и захват мыши.
             unsafe {

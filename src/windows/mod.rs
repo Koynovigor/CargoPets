@@ -30,7 +30,7 @@ const CANCEL_PRESS: u32 = WM_APP;
 /// Записывает серьёзную ошибку и показывает доступный без консоли диалог.
 pub(super) fn show_error(context: &'static str, error: &io::Error) {
     diagnostics::failure(context, error);
-    let message = wide(&format!(resource!(ERROR_DIALOG), error = error));
+    let message = wide(&resource!(format ERROR_DIALOG, error = error));
     // SAFETY: Обе строки действительны до завершения вызова и завершены нулём.
     diagnostics::watchdog::while_waiting(|| unsafe {
         MessageBoxW(null_mut(), message.as_ptr(), TITLE, MB_ICONERROR)

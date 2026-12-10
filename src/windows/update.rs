@@ -299,9 +299,7 @@ fn run_worker(command: &mut Command) -> io::Result<String> {
 }
 
 fn context(operation: &str, error: io::Error) -> io::Error {
-    io::Error::other(format!(
-        resource!(ERROR_OPERATION),
-        operation = operation,
+    io::Error::other(resource!(format ERROR_OPERATION, operation = operation,
         error = error
     ))
 }

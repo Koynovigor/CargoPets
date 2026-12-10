@@ -105,12 +105,11 @@ impl Win32Failure {
 
 impl fmt::Display for Win32Failure {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            output,
-            resource!(ERROR_OPERATION),
+        output.write_str(&resource!(
+            format ERROR_OPERATION,
             operation = self.operation,
             error = self.error
-        )
+        ))
     }
 }
 

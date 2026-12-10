@@ -4,16 +4,17 @@ use std::{io, ptr::null_mut};
 
 use windows_sys::{
     Win32::UI::{
+        Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
         Controls::{
             CDDS_PREPAINT, CDRF_SKIPDEFAULT, DRAWITEMSTRUCT, NMCUSTOMDRAW, ODS_DISABLED, ODS_FOCUS,
             ODS_SELECTED,
         },
         HiDpi::GetDpiForWindow,
-        Input::KeyboardAndMouse::GetFocus,
+        Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled},
         WindowsAndMessaging::{
             DI_NORMAL, DrawIconEx, GWLP_USERDATA, GetClientRect, GetParent, GetWindowLongPtrW,
             GetWindowTextLengthW, GetWindowTextW, HICON, ICON_SMALL, SPI_GETCLIENTAREAANIMATION,
-            SendMessageW, SystemParametersInfoW, WM_GETFONT, WM_GETICON,
+            SPI_GETHIGHCONTRAST, SendMessageW, SystemParametersInfoW, WM_GETFONT, WM_GETICON,
         },
     },
     Win32::{
@@ -38,11 +39,15 @@ pub(super) use crate::windows::popup::{font, scale};
 
 /// Поверхность панели и фон контролов.
 pub(super) const SURFACE: COLORREF = rgb(31, 24, 34);
-const CARD: COLORREF = rgb(49, 37, 50);
-const ACTIVE: COLORREF = rgb(77, 52, 59);
+/// Поверхность нативного контрола в обычном состоянии.
+pub(super) const CARD: COLORREF = rgb(49, 37, 50);
+/// Поверхность контрола при нажатии и фокусе.
+pub(super) const ACTIVE: COLORREF = rgb(77, 52, 59);
 /// Основной текст на поверхности панели.
 pub(super) const TEXT: COLORREF = rgb(255, 242, 230);
 const MUTED: COLORREF = rgb(218, 192, 182);
+/// Поверхность брендированного блока основного окна.
+pub(super) const BRAND_SURFACE: COLORREF = rgb(55, 37, 49);
 /// Акцент значения, шкалы, бегунка и основной команды реплики.
 pub(super) const ACCENT: COLORREF = rgb(255, 178, 112);
 const ACCENT_LIGHT: COLORREF = rgb(255, 210, 142);
@@ -87,6 +92,24 @@ pub(super) fn animations_enabled() -> bool {
     unsafe {
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut animate).cast(), 0) != 0
             && animate != 0
+    }
+}
+
+/// Сообщает, включена ли системная тема высокой контрастности.
+pub(super) fn high_contrast_enabled() -> bool {
+    let mut settings = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        ..HIGHCONTRASTW::default()
+    };
+    // SAFETY: SPI_GETHIGHCONTRAST заполняет подготовленную структуру, читается только поле флагов.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            settings.cbSize,
+            (&raw mut settings).cast(),
+            0,
+        ) != 0
+            && settings.dwFlags & HCF_HIGHCONTRASTON != 0
     }
 }
 
@@ -191,7 +214,8 @@ fn fade(dc: HDC, rect: RECT) {
     }
 }
 
-fn fill(dc: HDC, rect: RECT, color: COLORREF) {
+/// Заполняет прямоугольник системной кистью с выбранной ролью палитры.
+pub(super) fn fill(dc: HDC, rect: RECT, color: COLORREF) {
     // SAFETY: Контекст и прямоугольник получены при обработке отрисовки, кисть системная.
     unsafe {
         let brush = GetStockObject(DC_BRUSH);
@@ -200,7 +224,8 @@ fn fill(dc: HDC, rect: RECT, color: COLORREF) {
     }
 }
 
-fn rounded(dc: HDC, rect: RECT, radius: i32, color: COLORREF) {
+/// Заполняет скруглённый прямоугольник без обводки.
+pub(super) fn rounded(dc: HDC, rect: RECT, radius: i32, color: COLORREF) {
     // SAFETY: Системные кисть и перо живут дольше вызова, прежнее состояние DC восстанавливается.
     unsafe {
         let state = SaveDC(dc);
@@ -287,6 +312,60 @@ pub(super) fn paint_surface(window: HWND, dc: HDC) {
     }
 }
 
+/// Рисует фон и блок с крупным знаком основного окна с учётом прокрутки.
+pub(super) fn paint_dashboard(
+    window: HWND,
+    dc: HDC,
+    edge: i32,
+    width: i32,
+    height: i32,
+    scroll: i32,
+) {
+    let dpi = panel_dpi(window);
+    let px = |value| scale(value, dpi);
+    let mut client = RECT::default();
+    // SAFETY: Окно и контекст действуют на протяжении отрисовки, RECT доступен для записи.
+    unsafe { GetClientRect(window, &mut client) };
+    fill(dc, client, SURFACE);
+    let hero = RECT {
+        left: px(edge),
+        top: px(18) - scroll,
+        right: px(edge + width),
+        bottom: px(18 + height) - scroll,
+    };
+    if hero.bottom <= 0 {
+        return;
+    }
+    rounded(dc, hero, px(18), BRAND_SURFACE);
+    let accent = RECT {
+        left: hero.left + px(12),
+        top: hero.top + px(24),
+        right: hero.left + px(16),
+        bottom: hero.bottom - px(24),
+    };
+    rounded(dc, accent, px(4), ACCENT);
+    // SAFETY: Окно владеет дескриптором значка до конца текущего кадра.
+    unsafe {
+        let icon = SendMessageW(window, WM_GETICON, ICON_SMALL as usize, 0) as HICON;
+        if !icon.is_null() {
+            DrawIconEx(
+                dc,
+                hero.left + px(22),
+                hero.top + px(22),
+                icon,
+                px(60),
+                px(60),
+                0,
+                null_mut(),
+                DI_NORMAL,
+            );
+        }
+    }
+}
+
+/// Цвет описания в брендированном блоке.
+pub(super) const DESCRIPTION_COLOR: COLORREF = MUTED;
+
 /// Рисует обычную или акцентную кнопку с учётом фокуса, нажатия и доступности.
 pub(super) fn paint_button(item: &DRAWITEMSTRUCT, primary: bool) {
     let hot = item.itemState & (ODS_FOCUS | ODS_SELECTED) != 0;
@@ -332,9 +411,13 @@ pub(super) fn paint_slider(draw: &NMCUSTOMDRAW) -> LRESULT {
     let mut area = RECT::default();
     let control = draw.hdr.hwndFrom;
     // SAFETY: HWND и HDC действительны во время NM_CUSTOMDRAW, RECT доступен для записи.
-    let (dpi, focused) = unsafe {
+    let (dpi, focused, enabled) = unsafe {
         GetClientRect(control, &mut area);
-        (panel_dpi(GetParent(control)), GetFocus() == control)
+        (
+            panel_dpi(GetParent(control)),
+            GetFocus() == control,
+            IsWindowEnabled(control) != 0,
+        )
     };
     let middle = (area.top + area.bottom) / 2;
     let [left, right] = slider_ends(area.right, dpi);
@@ -349,13 +432,15 @@ pub(super) fn paint_slider(draw: &NMCUSTOMDRAW) -> LRESULT {
     };
     fill(draw.hdc, area, SURFACE);
     fill(draw.hdc, line, TRACK);
-    fade(
-        draw.hdc,
-        RECT {
-            right: marker,
-            ..line
-        },
-    );
+    if enabled {
+        fade(
+            draw.hdc,
+            RECT {
+                right: marker,
+                ..line
+            },
+        );
+    }
     rounded(
         draw.hdc,
         RECT {
@@ -365,7 +450,7 @@ pub(super) fn paint_slider(draw: &NMCUSTOMDRAW) -> LRESULT {
             bottom: middle + knob,
         },
         knob * 2,
-        ACCENT,
+        if enabled { ACCENT } else { TRACK },
     );
     if focused {
         let outline = RECT {

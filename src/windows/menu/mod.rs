@@ -1,8 +1,12 @@
+mod check_skin;
+mod combo_skin;
 mod contents;
 mod controls;
+mod dashboard;
 mod design;
 mod events;
 mod placement;
+mod scroll_skin;
 mod slider;
 
 use std::{
@@ -21,19 +25,22 @@ use windows_sys::{
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Accessibility::NotifyWinEvent,
-            Controls::TBM_SETPOS,
+            Controls::{BST_CHECKED, TBM_SETPOS},
             HiDpi::GetDpiForWindow,
-            Input::KeyboardAndMouse::{EnableWindow, GetCapture, SetFocus},
+            Input::KeyboardAndMouse::{
+                EnableWindow, GetCapture, GetFocus, SetFocus, VK_DOWN, VK_END, VK_F4, VK_HOME,
+                VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
+            },
             WindowsAndMessaging::{
-                CHILDID_SELF, CS_DROPSHADOW, CreateWindowExW, DestroyWindow,
-                EVENT_OBJECT_NAMECHANGE, GW_CHILD, GWLP_USERDATA, GetDlgItem, GetWindow,
-                ICON_SMALL, IDC_ARROW, IsDialogMessageW, IsIconic, KillTimer, LWA_ALPHA,
-                LoadCursorW, MSG, OBJID_CLIENT, RegisterClassW, SW_RESTORE, SW_SHOW,
-                SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SendMessageW,
-                SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW,
-                SetWindowPos, SetWindowTextW, ShowWindow, WM_SETICON, WM_SETREDRAW, WM_TIMER,
-                WNDCLASSW, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
-                WS_EX_TOPMOST, WS_POPUP,
+                BM_SETCHECK, CB_SETCURSEL, CHILDID_SELF, CS_DROPSHADOW, CreateWindowExW,
+                DestroyWindow, EVENT_OBJECT_NAMECHANGE, GW_CHILD, GW_HWNDNEXT, GWLP_USERDATA,
+                GetDlgCtrlID, GetDlgItem, GetWindow, ICON_SMALL, IDC_ARROW, IsDialogMessageW,
+                IsIconic, KillTimer, LWA_ALPHA, LoadCursorW, MSG, OBJID_CLIENT, RegisterClassW,
+                SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
+                SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer,
+                SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, WM_SETICON,
+                WM_SETREDRAW, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT,
+                WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
@@ -42,8 +49,8 @@ use windows_sys::{
 };
 
 use crate::{
-    pet::{Frame, Point, Size},
-    text::{resource, wide},
+    pet::{Frame, InactivityTimeout, Point, Size, Speech},
+    text::{Locale, resource, wide},
 };
 
 use super::{
@@ -54,6 +61,7 @@ use super::{
 };
 
 pub(super) use contents::Content;
+pub(super) use dashboard::Settings;
 pub(super) use events::{ActivityCommand, Event};
 
 use contents::{PageSize, PageSizes};
@@ -97,6 +105,7 @@ pub(super) struct Panel {
     dimensions: [i32; 2],
     placement: Placement,
     fade_start: Option<Instant>,
+    dashboard: Option<Box<dashboard::Dashboard>>,
 }
 
 impl Panel {
@@ -191,16 +200,12 @@ impl Panel {
                 return Err(last_error(resource!(OP_PANEL_CLASS)));
             }
             let dimensions = page.dimensions;
-            let fit_dimensions = if main {
-                main_extent(dimensions, 96).ok_or_else(|| last_error(resource!(OP_PANEL_WINDOW)))?
+            let dpi = GetDpiForWindow(owner).max(96);
+            let dpi = if main {
+                dpi
             } else {
-                pages.max_dimensions()
+                anchor.fit_dpi(dpi, pages.max_dimensions(), anchor.work_area())
             };
-            let dpi = anchor.fit_dpi(
-                GetDpiForWindow(owner).max(96),
-                fit_dimensions,
-                anchor.work_area(),
-            );
             let placement = anchor
                 .placement(dimensions, dpi)
                 .ok_or_else(|| io::Error::other(resource!(ERROR_PANEL_SPACE)))?;
@@ -243,13 +248,14 @@ impl Panel {
                 hwnd,
                 label_font: design::font(16, dpi, 600),
                 button_font: design::font(14, dpi, 500),
-                icon: Icon::load(variant, design::scale(design::ICON_SIZE, dpi)).ok(),
+                icon: Icon::load(variant, icon_size(main, dpi)).ok(),
                 anchor,
                 pages,
                 page,
                 dimensions,
                 placement,
                 fade_start: None,
+                dashboard: None,
             };
             if panel.label_font.is_null() || panel.button_font.is_null() {
                 return Err(last_error(resource!(OP_PANEL_FONT)));
@@ -269,6 +275,9 @@ impl Panel {
                 );
             }
             let focus = content.install(&panel.layout(instance, dpi), page, variant)?;
+            if main {
+                panel.dashboard = Some(dashboard::Dashboard::attach(hwnd, dpi)?);
+            }
             if activate {
                 ShowWindow(hwnd, SW_SHOW);
                 SetForegroundWindow(hwnd);
@@ -324,15 +333,7 @@ impl Panel {
         // SAFETY: Окно и его дочерние элементы принадлежат текущему потоку.
         unsafe {
             let hwnd = self.hwnd;
-            loop {
-                let child = GetWindow(hwnd, GW_CHILD);
-                if child.is_null() {
-                    break;
-                }
-                if DestroyWindow(child) == 0 {
-                    return Err(last_error(resource!(OP_PANEL_CHILD_DESTROY)));
-                }
-            }
+            destroy_controls(hwnd, None)?;
             if SetWindowTextW(hwnd, content.title()) == 0 {
                 return Err(last_error(resource!(ERROR_PANEL_UPDATE)));
             }
@@ -342,6 +343,115 @@ impl Panel {
                 variant,
             )
         }
+    }
+
+    /// Переводит существующее окно, сохраняя его размеры и возвращая фокус к выбору языка.
+    pub(super) fn relocalize_main(
+        &self,
+        settings: Settings,
+        variant: IconVariant,
+    ) -> io::Result<()> {
+        let Some(dashboard) = &self.dashboard else {
+            return Ok(());
+        };
+        let hwnd = self.hwnd;
+        // SAFETY: Все дочерние контролы принадлежат окну на текущем потоке.
+        unsafe { SendMessageW(hwnd, WM_SETREDRAW, 0, 0) };
+        let result = destroy_controls(hwnd, Some(dashboard::SCROLLBAR)).and_then(|()| {
+            // SAFETY: Нулевой аргумент выбирает текущий модуль.
+            let instance = unsafe { GetModuleHandleW(null()) };
+            dashboard::install(
+                &self.layout(instance, design::panel_dpi(hwnd)),
+                settings,
+                variant,
+            )?;
+            dashboard.refresh(hwnd);
+            Ok(())
+        });
+        // SAFETY: Восстанавливаем отрисовку даже при ошибке создания одного из контролов.
+        unsafe { SendMessageW(hwnd, WM_SETREDRAW, 1, 0) };
+        result?;
+        // SAFETY: Список принадлежит окну и создан этим вызовом.
+        unsafe { SetFocus(GetDlgItem(hwnd, dashboard::LANGUAGE)) };
+        dashboard.reveal_focus(hwnd);
+        self.paint_page()
+    }
+
+    /// Возвращает сохранённый выбор при сбое записи языка.
+    pub(super) fn set_language(&self, language: Option<Locale>) {
+        // SAFETY: Элементы списка добавлены в порядке кодов языка начиная с нулевого.
+        unsafe {
+            SendMessageW(
+                GetDlgItem(self.hwnd, dashboard::LANGUAGE),
+                CB_SETCURSEL,
+                language.map_or(0, Locale::code) as WPARAM,
+                0,
+            );
+        }
+    }
+
+    /// Синхронизирует флажок и доступность ползунка напоминания.
+    pub(super) fn set_reminder_enabled(&self, kind: Speech, enabled: bool) {
+        let toggle = match kind {
+            Speech::Stretch => dashboard::STRETCH_TOGGLE,
+            Speech::RestEyes => dashboard::EYES_TOGGLE,
+        };
+        self.set_toggle_and_slider(toggle, Slider::Reminder(kind), enabled);
+    }
+
+    fn set_toggle_and_slider(&self, toggle: i32, slider: Slider, enabled: bool) {
+        let (slider, _) = slider.ids();
+        // SAFETY: Контролы, если они присутствуют, принадлежат окну на текущем потоке.
+        unsafe {
+            SendMessageW(
+                GetDlgItem(self.hwnd, toggle),
+                BM_SETCHECK,
+                usize::from(enabled) * BST_CHECKED as usize,
+                0,
+            );
+            EnableWindow(GetDlgItem(self.hwnd, slider), i32::from(enabled));
+        }
+    }
+
+    /// Возвращает ползунок к сохранённому значению при сбое записи.
+    pub(super) fn set_reminder_interval(&self, kind: Speech, minutes: u32) {
+        self.set_slider(Slider::Reminder(kind), minutes);
+    }
+
+    /// Возвращает сохранённое время до паузы при сбое записи.
+    pub(super) fn set_inactivity(&self, timeout: InactivityTimeout) {
+        self.set_slider(Slider::Inactivity, timeout.minutes());
+    }
+
+    /// Синхронизирует флажок паузы и доступность её ползунка.
+    pub(super) fn set_inactivity_pause(&self, enabled: bool) {
+        self.set_toggle_and_slider(dashboard::INACTIVITY_TOGGLE, Slider::Inactivity, enabled);
+    }
+
+    /// Возвращает сохранённое состояние системных уведомлений при сбое записи.
+    pub(super) fn set_notifications(&self, enabled: bool) {
+        // SAFETY: Флажок, если он присутствует, принадлежит текущему окну.
+        unsafe {
+            SendMessageW(
+                GetDlgItem(self.hwnd, dashboard::NOTIFICATIONS),
+                BM_SETCHECK,
+                usize::from(enabled) * BST_CHECKED as usize,
+                0,
+            );
+        }
+    }
+
+    fn set_slider(&self, slider: Slider, value: u32) {
+        // SAFETY: Сообщение передаёт целое значение интервала нативному ползунку.
+        unsafe {
+            SendMessageW(
+                GetDlgItem(self.hwnd, slider.ids().0),
+                TBM_SETPOS,
+                1,
+                value as LPARAM,
+            );
+        }
+        slider.set_value(self.hwnd, value);
     }
 
     fn paint_page(&self) -> io::Result<()> {
@@ -485,7 +595,7 @@ impl Panel {
     pub(super) fn set_icon(&mut self, variant: IconVariant) -> io::Result<()> {
         let hwnd = self.hwnd;
         let dpi = design::panel_dpi(hwnd);
-        let icon = Icon::load(variant, design::scale(design::ICON_SIZE, dpi))?;
+        let icon = Icon::load(variant, icon_size(self.dashboard.is_some(), dpi))?;
         // SAFETY: Кнопка принадлежит панели, строка статическая, новый значок живёт до закрытия панели или замены.
         unsafe {
             let button = GetDlgItem(hwnd, ICON_BUTTON);
@@ -641,9 +751,64 @@ impl Panel {
 
     /// Передаёт клавиатурную навигацию системным контролам открытой панели.
     pub(super) fn handle_navigation(&self, message: &MSG) -> bool {
+        let dashboard = self
+            .dashboard
+            .as_ref()
+            .filter(|_| message.message == windows_sys::Win32::UI::WindowsAndMessaging::WM_KEYDOWN);
+        // SAFETY: GetFocus считывает фокус текущего потока панели.
+        let before = dashboard.map(|_| unsafe { GetFocus() });
+        if let (Some(dashboard), Some(focused)) = (dashboard, before)
+            && focused == message.hwnd
+            && matches!(
+                message.wParam as u16,
+                VK_LEFT
+                    | VK_RIGHT
+                    | VK_UP
+                    | VK_DOWN
+                    | VK_HOME
+                    | VK_END
+                    | VK_PRIOR
+                    | VK_NEXT
+                    | VK_SPACE
+                    | VK_RETURN
+                    | VK_F4
+            )
+        {
+            dashboard.reveal_focus(self.hwnd);
+        }
         // SAFETY: Панель и MSG действительны, Win32 использует их только в этом вызове.
-        unsafe { IsDialogMessageW(self.hwnd, message) != 0 }
+        let handled = unsafe { IsDialogMessageW(self.hwnd, message) != 0 };
+        if let (true, Some(dashboard), Some(before)) = (handled, dashboard, before)
+            // SAFETY: Сравниваем фокус того же GUI-потока после обработки сообщения.
+            && unsafe { GetFocus() } != before
+        {
+            dashboard.reveal_focus(self.hwnd);
+        }
+        handled
     }
+}
+
+fn icon_size(main: bool, dpi: u32) -> i32 {
+    if main {
+        128
+    } else {
+        design::scale(design::ICON_SIZE, dpi)
+    }
+}
+
+fn destroy_controls(window: HWND, keep: Option<i32>) -> io::Result<()> {
+    // SAFETY: Все дочерние окна принадлежат текущему потоку.
+    unsafe {
+        let mut child = GetWindow(window, GW_CHILD);
+        while !child.is_null() {
+            let next = GetWindow(child, GW_HWNDNEXT);
+            if keep != Some(GetDlgCtrlID(child)) && DestroyWindow(child) == 0 {
+                return Err(last_error(resource!(OP_PANEL_CHILD_DESTROY)));
+            }
+            child = next;
+        }
+    }
+    Ok(())
 }
 
 impl Drop for Panel {

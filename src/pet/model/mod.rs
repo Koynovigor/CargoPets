@@ -155,6 +155,8 @@ impl Pet {
             Action::SetReactionInterval(interval) => {
                 self.routine.set_reaction_interval(interval, now)
             }
+            Action::SetReminder(kind, settings) => self.routine.set_reminder(kind, settings, now),
+            Action::SetInactivityPause(timeout) => self.routine.set_inactivity_pause(timeout, now),
             Action::SetVisible(visible) => {
                 self.restore_stretch = visible && (!self.visible || self.restore_stretch);
                 self.visible = visible;

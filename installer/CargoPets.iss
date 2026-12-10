@@ -26,6 +26,7 @@ UninstallDisplayIcon={app}\CargoPets.exe
 Uninstallable=not IsPortableUpdate
 CloseApplications=yes
 RestartApplications=no
+ShowLanguageDialog=yes
 WizardStyle=modern
 WizardImageFile={#BrandImage}
 WizardImageBackColor=none
@@ -34,7 +35,22 @@ WizardSmallImageBackColor=none
 OutputBaseFilename=CargoPets-Setup-x64
 
 [Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl,en.isl"
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl,ru.isl"
+Name: "german"; MessagesFile: "compiler:Languages\German.isl,de.isl"
+Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl,es.isl"
+Name: "french"; MessagesFile: "compiler:Languages\French.isl,fr.isl"
+Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl,ja.isl"
+Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl,zh-CN.isl"
+
+[CustomMessages]
+english.AppLanguageValue=1
+russian.AppLanguageValue=2
+german.AppLanguageValue=3
+spanish.AppLanguageValue=4
+french.AppLanguageValue=5
+japanese.AppLanguageValue=6
+chinesesimplified.AppLanguageValue=7
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:DesktopShortcut}"
@@ -52,6 +68,7 @@ Name: "{userprograms}\CargoPets"; Filename: "{app}\CargoPets.exe"; WorkingDir: "
 
 [Registry]
 Root: HKCU; Subkey: "Software\CargoPets"; ValueType: dword; ValueName: "IconVariant"; ValueData: "{code:IconVariantValue}"; Check: not IsPortableUpdate
+Root: HKCU; Subkey: "Software\CargoPets"; ValueType: dword; ValueName: "Language"; ValueData: "{cm:AppLanguageValue}"; Flags: createvalueifdoesntexist; Check: ShouldSaveInitialLanguage
 
 [Run]
 Filename: "{app}\CargoPets.exe"; Description: "{cm:LaunchProgram,CargoPets}"; Flags: nowait postinstall skipifsilent
@@ -60,10 +77,16 @@ Filename: "{app}\CargoPets.exe"; Description: "{cm:LaunchProgram,CargoPets}"; Fl
 var
   IconPage: TInputOptionWizardPage;
   PortableUpdate: Boolean;
+  SaveInitialLanguage: Boolean;
 
 function IsPortableUpdate: Boolean;
 begin
   Result := PortableUpdate;
+end;
+
+function ShouldSaveInitialLanguage: Boolean;
+begin
+  Result := SaveInitialLanguage;
 end;
 
 procedure FitWizardIcon(Image: TBitmapImage);
@@ -82,6 +105,7 @@ procedure InitializeWizard;
 var
   SavedVariant: Cardinal;
   PreviousDirectory: String;
+  UpdateFromApp: Boolean;
 begin
   FitWizardIcon(WizardForm.WizardBitmapImage);
   FitWizardIcon(WizardForm.WizardBitmapImage2);
@@ -90,7 +114,9 @@ begin
   RegQueryStringValue(HKCU64,
     'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#AppGuid}_is1',
     'InstallLocation', PreviousDirectory);
-  if ExpandConstant('{param:CARGOPETSUPDATE|0}') = '1' then
+  UpdateFromApp := ExpandConstant('{param:CARGOPETSUPDATE|0}') = '1';
+  SaveInitialLanguage := (PreviousDirectory = '') and not UpdateFromApp;
+  if UpdateFromApp then
     PortableUpdate := (PreviousDirectory = '') or not PathSame(
       RemoveBackslashUnlessRoot(PreviousDirectory), RemoveBackslashUnlessRoot(WizardDirValue))
   else if PreviousDirectory <> '' then

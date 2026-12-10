@@ -136,10 +136,10 @@ impl FrameClock {
                 WAIT_OBJECT_0 => break,
                 WAIT_FAILED => return Err(last_error(resource!(OP_MESSAGE_WAIT))),
                 status => {
-                    return Err(io::Error::other(format!(
-                        resource!(ERROR_UNEXPECTED_WAIT),
-                        status = status
-                    )));
+                    return Err(io::Error::other(
+                        resource!(format ERROR_UNEXPECTED_WAIT, status = status
+                        ),
+                    ));
                 }
             }
         }

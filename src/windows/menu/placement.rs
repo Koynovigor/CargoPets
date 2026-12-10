@@ -3,8 +3,8 @@ use windows_sys::Win32::{
     UI::{
         HiDpi::AdjustWindowRectExForDpi,
         WindowsAndMessaging::{
-            WS_CAPTION, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_EX_CONTROLPARENT, WS_MINIMIZEBOX,
-            WS_SYSMENU,
+            WS_CAPTION, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_EX_CONTROLPARENT, WS_MAXIMIZEBOX,
+            WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
         },
     },
 };
@@ -17,7 +17,8 @@ use crate::{
 use super::design;
 
 /// Стиль самостоятельного окна с системным заголовком.
-pub(super) const MAIN_STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+pub(super) const MAIN_STYLE: u32 =
+    WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME | WS_CLIPCHILDREN;
 /// Помещает самостоятельное окно в панель задач Windows.
 pub(super) const MAIN_EXTENDED_STYLE: u32 = WS_EX_APPWINDOW | WS_EX_CONTROLPARENT;
 
@@ -63,8 +64,10 @@ impl Anchor {
                 )
             }
             Self::Main(point) => {
-                let [width, height] = main_extent(extent, dpi)?;
+                let [mut width, mut height] = main_extent(extent, dpi)?;
                 let origin = area.map_or(point, |area| {
+                    width = width.min(area.right - area.left);
+                    height = height.min(area.bottom - area.top);
                     Point::new(
                         area.left + (area.right - area.left - width).max(0) / 2,
                         area.top + (area.bottom - area.top - height).max(0) / 2,
