@@ -143,6 +143,9 @@ These instructions apply throughout CargoPets.
 
 ## Validation and handoff
 
+- Use `dev` for development and `main` as the default branch for integration through pull requests.
+  Prevent force pushes and deletion on both branches, including for administrators.
+  Verify the default branch and protection settings on GitHub when changing them.
 - The main agent owns scope, the live plan, integration, validation, and handoff.
   When delegating scans or diagnostics, keep that work read-only and verify its findings against the checkout.
 - Review the final diff and report the checks that ran, their outcomes, and any remaining gaps.

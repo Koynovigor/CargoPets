@@ -6,7 +6,7 @@ Workflow [Windows release](../.github/workflows/release.yml) запускает�
 
 ```powershell
 git tag v0.1.0
-git push main v0.1.0
+git push origin v0.1.0
 ```
 
 GitHub Actions проверяет форматирование, Clippy, тесты и Rustdoc, затем собирает приложение для `x86_64-pc-windows-msvc` со стабильным Rust и `Cargo.lock`.
