@@ -6,7 +6,7 @@ use windows_sys::{
     Win32::UI::{
         Controls::{
             CDDS_PREPAINT, CDRF_SKIPDEFAULT, DRAWITEMSTRUCT, NMCUSTOMDRAW, ODS_DISABLED, ODS_FOCUS,
-            ODS_SELECTED, TBM_GETTHUMBRECT,
+            ODS_SELECTED,
         },
         HiDpi::GetDpiForWindow,
         Input::KeyboardAndMouse::GetFocus,
@@ -17,7 +17,7 @@ use windows_sys::{
         },
     },
     Win32::{
-        Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, SIZE},
+        Foundation::{COLORREF, HWND, LRESULT, RECT, SIZE},
         Graphics::Gdi::{
             BeginPaint, CreateCompatibleDC, DC_BRUSH, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS,
             DT_NOPREFIX, DT_WORDBREAK, DeleteDC, DrawTextW, EndPaint, FillRect, FrameRect,
@@ -28,6 +28,7 @@ use windows_sys::{
     },
 };
 
+use super::slider;
 use crate::{
     text::resource,
     windows::{last_error, popup::TAIL},
@@ -46,6 +47,7 @@ const MUTED: COLORREF = rgb(218, 192, 182);
 pub(super) const ACCENT: COLORREF = rgb(255, 178, 112);
 const ACCENT_LIGHT: COLORREF = rgb(255, 210, 142);
 const TRACK: COLORREF = rgb(111, 81, 93);
+const THUMB_RADIUS: i32 = 7;
 /// Размер общего знака в панели при 96 DPI.
 pub(super) const ICON_SIZE: i32 = 24;
 /// Горизонтальный отступ текста кнопки при 96 DPI.
@@ -328,30 +330,21 @@ pub(super) fn paint_slider(draw: &NMCUSTOMDRAW) -> LRESULT {
         return 0;
     }
     let mut area = RECT::default();
-    let mut thumb = RECT::default();
-    // SAFETY: HWND и HDC действительны во время NM_CUSTOMDRAW, обе структуры доступны для записи.
+    let control = draw.hdr.hwndFrom;
+    // SAFETY: HWND и HDC действительны во время NM_CUSTOMDRAW, RECT доступен для записи.
     let (dpi, focused) = unsafe {
-        GetClientRect(draw.hdr.hwndFrom, &mut area);
-        SendMessageW(
-            draw.hdr.hwndFrom,
-            TBM_GETTHUMBRECT,
-            0,
-            (&raw mut thumb) as LPARAM,
-        );
-        (
-            GetDpiForWindow(draw.hdr.hwndFrom).max(96),
-            GetFocus() == draw.hdr.hwndFrom,
-        )
+        GetClientRect(control, &mut area);
+        (panel_dpi(GetParent(control)), GetFocus() == control)
     };
     let middle = (area.top + area.bottom) / 2;
-    let half_thumb = ((thumb.right - thumb.left) / 2).max(5);
-    let marker = thumb.left + half_thumb;
-    let line_half = scale(2, dpi);
-    let knob = scale(7, dpi);
+    let [left, right] = slider_ends(area.right, dpi);
+    let marker = slider::marker(control, [left, right]);
+    let line_half = scale(2, dpi).max(1);
+    let knob = scale(THUMB_RADIUS, dpi).max(1);
     let line = RECT {
-        left: area.left + half_thumb,
+        left,
         top: middle - line_half,
-        right: area.right - half_thumb,
+        right,
         bottom: middle + line_half,
     };
     fill(draw.hdc, area, SURFACE);
@@ -388,4 +381,11 @@ pub(super) fn paint_slider(draw: &NMCUSTOMDRAW) -> LRESULT {
         }
     }
     CDRF_SKIPDEFAULT as LRESULT
+}
+
+/// Возвращает крайние позиции центра бегунка в клиентских координатах.
+pub(super) fn slider_ends(width: i32, dpi: u32) -> [i32; 2] {
+    let last = (width - 1).max(0);
+    let inset = scale(THUMB_RADIUS, dpi).max(1).min(last / 2);
+    [inset, last - inset]
 }

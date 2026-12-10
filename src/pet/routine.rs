@@ -2,9 +2,36 @@ use std::time::Duration;
 
 use crate::text::resource;
 
-const IDLE_INTERVAL: Duration = Duration::from_secs(180);
+const USAGE_GRACE: Duration = Duration::from_secs(180);
 const BREAK_INTERVAL: Duration = Duration::from_secs(3600);
 const SPEECH_TIME: Duration = Duration::from_secs(12);
+
+/// Период случайных действий питомца в целых минутах.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ReactionInterval(u32);
+
+impl ReactionInterval {
+    /// Минимальный период в минутах.
+    pub(crate) const MIN_MINUTES: u32 = 1;
+    /// Максимальный период в минутах.
+    pub(crate) const MAX_MINUTES: u32 = 60;
+    /// Три минуты при первом запуске или при отсутствии сохранённого значения.
+    pub(crate) const DEFAULT: Self = Self(3);
+
+    /// Ограничивает период поддерживаемым диапазоном.
+    pub(crate) fn from_minutes(minutes: u32) -> Self {
+        Self(minutes.clamp(Self::MIN_MINUTES, Self::MAX_MINUTES))
+    }
+
+    /// Возвращает период в целых минутах.
+    pub(crate) const fn minutes(self) -> u32 {
+        self.0
+    }
+
+    fn duration(self) -> Duration {
+        Duration::from_secs(u64::from(self.minutes()) * 60)
+    }
+}
 
 /// Текст реплики или напоминания, которое отображается рядом с питомцем.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,7 +57,8 @@ impl Speech {
 
 /// Учитывает активное время и сроки реакций по времени, переданному адаптером.
 pub(super) struct Routine {
-    idle_at: Option<Duration>,
+    reaction_interval: ReactionInterval,
+    reaction_at: Option<Duration>,
     active_until: Option<Duration>,
     accounted_at: Duration,
     remaining: Duration,
@@ -42,7 +70,8 @@ pub(super) struct Routine {
 impl Default for Routine {
     fn default() -> Self {
         Self {
-            idle_at: Some(IDLE_INTERVAL),
+            reaction_interval: ReactionInterval::DEFAULT,
+            reaction_at: Some(ReactionInterval::DEFAULT.duration()),
             active_until: None,
             accounted_at: Duration::ZERO,
             remaining: BREAK_INTERVAL,
@@ -54,17 +83,13 @@ impl Default for Routine {
 }
 
 impl Routine {
-    /// Продлевает время активности и начинает новый интервал ожидания реакции.
+    /// Продлевает интервал учёта использования компьютера.
     pub(super) fn input(&mut self, now: Duration) {
         if self.paused {
             return;
         }
         self.account(now);
-        let next = now.saturating_add(IDLE_INTERVAL);
-        self.active_until = Some(next);
-        if self.idle_at.is_some() {
-            self.idle_at = Some(next);
-        }
+        self.active_until = Some(now.saturating_add(USAGE_GRACE));
     }
 
     /// Завершает текущий интервал использования при блокировке сеанса или сне системы.
@@ -77,19 +102,29 @@ impl Routine {
         }
     }
 
-    /// Запускает новый интервал ожидания при появлении бодрствующего питомца.
-    pub(super) fn set_idle_enabled(&mut self, enabled: bool, now: Duration) {
+    /// Меняет период и пересчитывает срок активного отсчёта.
+    pub(super) fn set_reaction_interval(&mut self, interval: ReactionInterval, now: Duration) {
+        if self.reaction_interval != interval {
+            self.reaction_interval = interval;
+            self.reaction_at = self
+                .reaction_at
+                .map(|_| now.saturating_add(interval.duration()));
+        }
+    }
+
+    /// Запускает новый интервал при возвращении бодрствующего питомца в активный сеанс.
+    pub(super) fn set_reactions_enabled(&mut self, enabled: bool, now: Duration) {
         if self.paused || !enabled {
-            self.idle_at = None;
-        } else if self.idle_at.is_none() {
-            self.idle_at = Some(now.saturating_add(IDLE_INTERVAL));
+            self.reaction_at = None;
+        } else if self.reaction_at.is_none() {
+            self.reaction_at = Some(now.saturating_add(self.reaction_interval.duration()));
         }
     }
 
     /// Отмечает наступивший срок и планирует следующий без воспроизведения пропущенных реакций.
-    pub(super) fn idle_due(&mut self, now: Duration) -> bool {
-        if self.idle_at.is_some_and(|at| now >= at) {
-            self.idle_at = Some(now.saturating_add(IDLE_INTERVAL));
+    pub(super) fn reaction_due(&mut self, now: Duration) -> bool {
+        if self.reaction_at.is_some_and(|at| now >= at) {
+            self.reaction_at = Some(now.saturating_add(self.reaction_interval.duration()));
             return true;
         }
         false
@@ -130,7 +165,7 @@ impl Routine {
             && !self.paused
             && (self.remaining.is_zero() || self.active_until.is_some_and(|until| due <= until)))
         .then_some(due);
-        self.idle_at
+        self.reaction_at
             .into_iter()
             .chain(reminder)
             .chain(self.speech.map(|(_, until)| until))

@@ -15,13 +15,14 @@ use windows_sys::{
     w,
 };
 
-use crate::pet::Size;
+use crate::pet::{ReactionInterval, Size};
 
 use super::brand::IconVariant;
 
 const KEY: PCWSTR = w!("Software\\CargoPets");
 const SIZE: PCWSTR = w!("SizePercent");
 const ICON: PCWSTR = w!("IconVariant");
+const REACTION_INTERVAL: PCWSTR = w!("ReactionIntervalMinutes");
 
 /// Читает сохранённый размер текущего пользователя и при недоступности возвращает исходный.
 pub(super) fn load_size() -> Size {
@@ -35,6 +36,20 @@ pub(super) fn load_size() -> Size {
 /// Возвращает код ошибки реестра, если запись текущего пользователя недоступна.
 pub(super) fn save_size(size: Size) -> io::Result<()> {
     save_dword(SIZE, size.percent())
+}
+
+/// Читает период случайных действий в минутах, по умолчанию три минуты.
+pub(super) fn load_reaction_interval() -> ReactionInterval {
+    load_dword(REACTION_INTERVAL).map_or(ReactionInterval::DEFAULT, ReactionInterval::from_minutes)
+}
+
+/// Сохраняет период случайных действий для следующего запуска.
+///
+/// # Errors
+///
+/// Возвращает код ошибки реестра, если запись текущего пользователя недоступна.
+pub(super) fn save_reaction_interval(interval: ReactionInterval) -> io::Result<()> {
+    save_dword(REACTION_INTERVAL, interval.minutes())
 }
 
 /// Читает цвет значка, используя янтарный при отсутствующем или неизвестном значении.

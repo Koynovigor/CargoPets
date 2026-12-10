@@ -48,7 +48,7 @@ use windows_sys::{
 
 use crate::text::{resource, wide};
 
-use crate::pet::{Action, Frame, Pet, PetCommand, Point, Size};
+use crate::pet::{Action, Frame, Pet, PetCommand, Point, ReactionInterval, Size};
 
 use self::{
     art::Surface,
@@ -105,6 +105,11 @@ pub(super) fn run() -> io::Result<Exit> {
 
     let seed = RandomState::new().hash_one(0u8);
     let mut pet = Pet::with_seed(origin, threshold, saved_size, desktop::snapshot()?, seed);
+    let mut reaction_interval = preferences::load_reaction_interval();
+    pet.update(
+        Action::SetReactionInterval(reaction_interval),
+        Duration::ZERO,
+    );
     if let Some(action) = usage_input.ensure_session(Duration::ZERO) {
         pet.update(action, Duration::ZERO);
     }
@@ -157,6 +162,16 @@ pub(super) fn run() -> io::Result<Exit> {
                         persist_size(size, &mut saved_size);
                         Action::Resize(size)
                     }
+                    Event::SetReactionInterval(next) => {
+                        if next == reaction_interval {
+                            continue;
+                        }
+                        reaction_interval = next;
+                        if let Err(error) = preferences::save_reaction_interval(next) {
+                            show_error(&error);
+                        }
+                        Action::SetReactionInterval(next)
+                    }
                     Event::ToggleIcon => {
                         let next = icon_variant.other();
                         if let Err(error) = tray.set_icon(next) {
@@ -208,7 +223,8 @@ pub(super) fn run() -> io::Result<Exit> {
                         Action::SetVisible(true)
                     }
                     Event::OpenSettings => {
-                        let content = settings(shown.size, visible, updater.status());
+                        let content =
+                            settings(shown.size, reaction_interval, visible, updater.status());
                         if let Err(error) = active.replace(content, icon_variant) {
                             panel = None;
                             show_error(&error);
@@ -464,9 +480,15 @@ fn dispatch(message: &MSG) {
     }
 }
 
-fn settings(size: Size, visible: bool, update: update::Status) -> Content {
+fn settings(
+    size: Size,
+    reaction_interval: ReactionInterval,
+    visible: bool,
+    update: update::Status,
+) -> Content {
     Content::Settings {
         size,
+        reaction_interval,
         autostart: autostart::is_enabled().ok(),
         visible,
         update,
@@ -670,7 +692,7 @@ mod tests {
     };
 
     #[test]
-    fn queued_session_input_wins_over_an_idle_reaction_when_a_desktop_change_is_ready() {
+    fn queued_session_input_does_not_postpone_a_due_random_reaction() {
         let frame_origin = Point::new(150, 744);
         let window = Window::new(frame_origin, Size::NORMAL).unwrap();
         let mut usage = UsageInput::new(window.0).unwrap();
@@ -705,8 +727,8 @@ mod tests {
         update_due_usage(&mut pet, &mut usage, deadline);
         pet.update(Action::SetDesktop(desktop()), deadline);
         let view = pet.view(deadline + Duration::from_millis(100));
-        assert_eq!(view.frame.pose, crate::pet::Pose::Idle);
-        assert!(view.speech.is_none());
+        assert!(view.frame.pose != crate::pet::Pose::Idle || view.speech.is_some());
+        pet.update(Action::Tick, deadline + Duration::from_secs(20));
         assert_eq!(pet.wake_at(), Some(Duration::from_secs(360)));
     }
 
@@ -907,7 +929,12 @@ mod tests {
 
         panel
             .replace(
-                settings(Size::NORMAL, true, update::Status::Check),
+                settings(
+                    Size::NORMAL,
+                    ReactionInterval::DEFAULT,
+                    true,
+                    update::Status::Check,
+                ),
                 IconVariant::Amber,
             )
             .unwrap();

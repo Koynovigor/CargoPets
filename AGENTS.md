@@ -77,7 +77,7 @@ These instructions apply throughout CargoPets.
 - Keep the desktop pet event-driven.
   When idle, wait for operating system messages or the next behavior deadline without periodic input polling, animation timers, or recurring redraws.
 - Schedule frame updates only while handling input or playing a reaction.
-  Use individual deadlines for idle reactions, break reminders, and speech dismissal.
+  Use individual deadlines for random reactions, break reminders, and speech dismissal.
   Reuse rendering resources and update the window only when its position or visible frame changes.
 - Keep runtime dependencies and assets limited to what the application needs.
   For changes to input, rendering, or scheduling, check idle CPU time and working-set memory in a representative Windows run and record the conditions in [PLAN.md](PLAN.md).

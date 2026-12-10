@@ -17,7 +17,7 @@ use windows_sys::{
 };
 
 use crate::{
-    pet::Size,
+    pet::{ReactionInterval, Size},
     text::resource,
     windows::{brand::IconVariant, update::Status as UpdateStatus},
 };
@@ -25,8 +25,8 @@ use crate::{
 use super::{
     ACTIVITIES_BUTTON, ACTIVITY_STATUS, AUTOSTART, ActivityCommand, CLOSE_BUTTON,
     DISMISS_UPDATE_BUTTON, ICON_BUTTON, Layout, OPEN_BUTTON, PRIMARY_UPDATE_BUTTON, RESTART_BUTTON,
-    SETTINGS_BUTTON, SLIDER, UPDATE_BUTTON, VALUE, VISIBILITY, design, icon_button_text,
-    last_error, set_value, update_button_enabled, update_button_text,
+    SETTINGS_BUTTON, Slider, UPDATE_BUTTON, VISIBILITY, design, icon_button_text, last_error,
+    slider, update_button_enabled, update_button_text,
 };
 
 const EDGE: i32 = 14;
@@ -36,6 +36,9 @@ const TITLE_Y: i32 = 20;
 const NAV_Y: i32 = 14;
 const ROW: i32 = 30;
 const GAP: i32 = 4;
+const TRACK_HEIGHT: i32 = 40;
+const SLIDER_PADDING: i32 = 2 + GAP + TRACK_HEIGHT + GAP;
+const SETTINGS_SLIDERS: [Slider; 2] = [Slider::Size, Slider::ReactionInterval];
 
 const ACTIVITIES: [(ActivityCommand, &str); 5] = [
     (ActivityCommand::Feed, resource!(FEED)),
@@ -55,7 +58,7 @@ pub(super) struct PageSize {
     header_height: i32,
     rows_top: i32,
     row_heights: [i32; 5],
-    size_value: [i32; 2],
+    slider_values: [[i32; 2]; 2],
 }
 
 impl PageSize {
@@ -130,7 +133,7 @@ impl PageSizes {
                     header_height,
                     rows_top: header_height,
                     row_heights,
-                    size_value: [0; 2],
+                    slider_values: [[0; 2]; 2],
                 }
             };
             let activity_labels = ACTIVITIES.map(|(_, label)| label);
@@ -141,15 +144,24 @@ impl PageSizes {
                     .max_by_key(|label| measure.width(buttons, label))
                     .unwrap_or("")
             };
-            let size_values = [Size::MIN_PERCENT, Size::MAX_PERCENT]
-                .map(|percent| format!(resource!(SIZE_VALUE), percent = percent));
-            let value_width = size_values
-                .iter()
-                .map(|value| measure.width(labels, value))
+            let values =
+                SETTINGS_SLIDERS.map(|slider| slider.range().map(|value| slider.value_text(value)));
+            let value_widths = values.each_ref().map(|examples| {
+                examples
+                    .iter()
+                    .map(|value| measure.width(labels, value))
+                    .max()
+                    .unwrap_or(0)
+                    + 8
+            });
+            let settings_width = SETTINGS_SLIDERS
+                .into_iter()
+                .zip(value_widths)
+                .map(|(slider, value_width)| {
+                    measure.width(labels, slider.label()) + 2 * EDGE + value_width + GAP
+                })
                 .max()
-                .unwrap_or(0)
-                + 8;
-            let size_label = resource!(PET_SIZE);
+                .unwrap_or(0);
             let update_label = longest(
                 &[
                     UpdateStatus::Check,
@@ -176,19 +188,21 @@ impl PageSizes {
                     longest(&[resource!(SHOW), resource!(HIDE)]),
                     update_label,
                 ],
-                measure.width(labels, size_label) + 2 * EDGE + value_width + GAP,
+                settings_width,
             );
             let available = settings.status_width();
-            let value_width = value_width.min((available - GAP) / 2).max(1);
-            let label_height =
-                measure.wrapped_height(labels, size_label, available - value_width - GAP);
-            let size_height = size_values
-                .iter()
-                .map(|value| measure.wrapped_height(labels, value, value_width))
-                .fold(label_height.max(23), i32::max);
-            settings.size_value = [value_width, size_height];
-            settings.rows_top += size_height + 46;
-            settings.dimensions[1] += size_height + 46;
+            for (index, slider) in SETTINGS_SLIDERS.into_iter().enumerate() {
+                let value_width = value_widths[index].min((available - GAP) / 2).max(1);
+                let label_height =
+                    measure.wrapped_height(labels, slider.label(), available - value_width - GAP);
+                let height = values[index]
+                    .iter()
+                    .map(|value| measure.wrapped_height(labels, value, value_width))
+                    .fold(label_height.max(23), i32::max);
+                settings.slider_values[index] = [value_width, height];
+                settings.rows_top += height + SLIDER_PADDING;
+                settings.dimensions[1] += height + SLIDER_PADDING;
+            }
             let activities = page(
                 resource!(ACTIVITIES),
                 Some(resource!(NAV_SETTINGS)),
@@ -266,6 +280,8 @@ pub(in crate::windows) enum Content {
     Settings {
         /// Текущий размер.
         size: Size,
+        /// Период случайных действий.
+        reaction_interval: ReactionInterval,
         /// Состояние автозапуска при доступной настройке.
         autostart: Option<bool>,
         /// Видимость питомца на рабочем столе.
@@ -305,10 +321,19 @@ impl Content {
         match self {
             Self::Settings {
                 size,
+                reaction_interval,
                 autostart,
                 visible,
                 update,
-            } => settings(layout, page, size, autostart, visible, update, variant),
+            } => settings(
+                layout,
+                page,
+                [size.percent(), reaction_interval.minutes()],
+                autostart,
+                visible,
+                update,
+                variant,
+            ),
             Self::Activities => activities(layout, page),
             Self::UpdateNotice => update_notice(layout, page),
             Self::Tray { visible } => tray_actions(layout, page, visible),
@@ -349,40 +374,31 @@ fn header(
 fn settings(
     layout: &Layout,
     page: PageSize,
-    size: Size,
+    values: [u32; 2],
     autostart: Option<bool>,
     visible: bool,
     update: UpdateStatus,
     variant: IconVariant,
 ) -> io::Result<HWND> {
-    let width = page.dimensions[0];
     header(
         layout,
         page,
         resource!(SETTINGS),
         Some((resource!(NAV_ACTIVITIES), ACTIVITIES_BUTTON)),
     )?;
-    let [value_width, size_height] = page.size_value;
-    let size_y = page.header_height + 2;
-    let available = width - 2 * EDGE;
-    layout.label(
-        resource!(PET_SIZE),
-        0,
-        0,
-        [EDGE, size_y, available - value_width - GAP, size_height],
-    )?;
-    layout.label(
-        "",
-        VALUE,
-        SS_RIGHT,
-        [width - EDGE - value_width, size_y, value_width, size_height],
-    )?;
-    let slider = layout.child(
-        TRACKBAR_CLASSW,
-        resource!(PET_SIZE),
-        SLIDER,
-        WS_TABSTOP | TBS_NOTICKS,
-        [EDGE, size_y + size_height + GAP, available, 36],
+    let [size_slider, interval_slider] = SETTINGS_SLIDERS;
+    let [size_value, interval_value] = values;
+    let [size_metrics, interval_metrics] = page.slider_values;
+    let y = page.header_height + 2;
+    let available = page.status_width();
+    let focus = install_slider(layout, size_slider, size_value, size_metrics, y, available)?;
+    install_slider(
+        layout,
+        interval_slider,
+        interval_value,
+        interval_metrics,
+        y + size_metrics[1] + SLIDER_PADDING,
+        available,
     )?;
     let (autostart_label, style) = match autostart {
         Some(true) => (resource!(AUTOSTART_ENABLED), 0),
@@ -413,16 +429,49 @@ fn settings(
     {
         layout.button(label, id, style, row(page, index))?;
     }
-    let range = (Size::MAX_PERCENT << 16) | Size::MIN_PERCENT;
-    // SAFETY: slider — нативный trackbar, сообщения получают только числовые аргументы.
+    Ok(focus)
+}
+
+fn install_slider(
+    layout: &Layout,
+    slider: Slider,
+    value: u32,
+    [value_width, height]: [i32; 2],
+    y: i32,
+    width: i32,
+) -> io::Result<HWND> {
+    let (control_id, value_id) = slider.ids();
+    layout.label(
+        slider.label(),
+        0,
+        0,
+        [EDGE, y, width - value_width - GAP, height],
+    )?;
+    layout.label(
+        "",
+        value_id,
+        SS_RIGHT,
+        [EDGE + width - value_width, y, value_width, height],
+    )?;
+    let control = layout.child(
+        TRACKBAR_CLASSW,
+        slider.label(),
+        control_id,
+        WS_TABSTOP | TBS_NOTICKS,
+        [EDGE, y + height + GAP, width, TRACK_HEIGHT],
+    )?;
+    let [min, max] = slider.range();
+    let range = (max << 16) | min;
+    // SAFETY: Контрол — нативный trackbar, сообщения получают только числовые аргументы.
     unsafe {
-        SendMessageW(slider, TBM_SETRANGE, 0, range as LPARAM);
-        SendMessageW(slider, TBM_SETLINESIZE, 0, 1);
-        SendMessageW(slider, TBM_SETPAGESIZE, 0, 10);
-        SendMessageW(slider, TBM_SETPOS, 1, size.percent() as LPARAM);
+        SendMessageW(control, TBM_SETRANGE, 0, range as LPARAM);
+        SendMessageW(control, TBM_SETLINESIZE, 0, 1);
+        SendMessageW(control, TBM_SETPAGESIZE, 0, 10);
+        SendMessageW(control, TBM_SETPOS, 1, value as LPARAM);
     }
-    set_value(layout.parent, size.percent());
-    Ok(slider)
+    slider::enable(control)?;
+    slider.set_value(layout.parent, value);
+    Ok(control)
 }
 
 fn update_notice(layout: &Layout, page: PageSize) -> io::Result<HWND> {

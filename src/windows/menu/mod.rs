@@ -1,5 +1,6 @@
 mod contents;
 mod design;
+mod slider;
 
 use std::{
     io,
@@ -25,7 +26,9 @@ use windows_sys::{
                 NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, TB_ENDTRACK,
             },
             HiDpi::GetDpiForWindow,
-            Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled, SetFocus, VK_ESCAPE},
+            Input::KeyboardAndMouse::{
+                EnableWindow, GetCapture, IsWindowEnabled, SetFocus, VK_ESCAPE,
+            },
             WindowsAndMessaging::{
                 BN_CLICKED, BS_OWNERDRAW, CHILDID_SELF, CS_DROPSHADOW, CreateWindowExW,
                 DefWindowProcW, DestroyWindow, EVENT_OBJECT_NAMECHANGE, GW_CHILD, GW_OWNER,
@@ -47,7 +50,7 @@ use windows_sys::{
 };
 
 use crate::{
-    pet::{Frame, Point, Size},
+    pet::{Frame, Point, ReactionInterval, Size},
     text::{resource, wide},
 };
 
@@ -76,6 +79,8 @@ const ACTIVITY_STATUS: i32 = 30;
 const UPDATE_BUTTON: i32 = 31;
 const DISMISS_UPDATE_BUTTON: i32 = 32;
 const PRIMARY_UPDATE_BUTTON: i32 = 33;
+const INTERVAL_VALUE: i32 = 34;
+const INTERVAL_SLIDER: i32 = 35;
 const DISMISS: usize = 1;
 const TOGGLE: usize = 2;
 const TOGGLE_VISIBILITY: usize = 3;
@@ -88,11 +93,57 @@ const OPEN_ACTIVITIES: usize = 9;
 const UPDATE: usize = 10;
 const COMMIT_SIZE: usize = 0x100;
 const ACTIVITY_MESSAGE: usize = 0x200;
+const INTERVAL_MESSAGE: usize = 0x400;
 const MESSAGE: u32 = WM_APP + 1;
 const TBM_GETPOS: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_USER;
 const PAGE_FADE_TIMER: usize = 1;
 const PAGE_FADE_DURATION: Duration = Duration::from_millis(120);
 const PAGE_FADE_START: u8 = 190;
+
+#[derive(Clone, Copy)]
+enum Slider {
+    Size,
+    ReactionInterval,
+}
+
+impl Slider {
+    fn ids(self) -> (i32, i32) {
+        match self {
+            Self::Size => (SLIDER, VALUE),
+            Self::ReactionInterval => (INTERVAL_SLIDER, INTERVAL_VALUE),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Size => resource!(PET_SIZE),
+            Self::ReactionInterval => resource!(REACTION_INTERVAL),
+        }
+    }
+
+    fn range(self) -> [u32; 2] {
+        match self {
+            Self::Size => [Size::MIN_PERCENT, Size::MAX_PERCENT],
+            Self::ReactionInterval => {
+                [ReactionInterval::MIN_MINUTES, ReactionInterval::MAX_MINUTES]
+            }
+        }
+    }
+
+    fn value_text(self, value: u32) -> String {
+        match self {
+            Self::Size => format!(resource!(SIZE_VALUE), percent = value),
+            Self::ReactionInterval => format!(resource!(REACTION_INTERVAL_VALUE), minutes = value),
+        }
+    }
+
+    fn set_value(self, window: HWND, value: u32) {
+        let (_, value_id) = self.ids();
+        let text = wide(&self.value_text(value));
+        // SAFETY: GetDlgItem получает живого родителя, строка действует до конца SetWindowTextW.
+        unsafe { SetWindowTextW(GetDlgItem(window, value_id), text.as_ptr()) };
+    }
+}
 
 /// Действие пользователя в панели, передаваемое владельцу.
 pub(super) enum Event {
@@ -100,6 +151,8 @@ pub(super) enum Event {
     Resize(Size),
     /// Завершение изменения с выбранным размером.
     CommitSize(Size),
+    /// Передаёт выбранный период случайных действий в минутах.
+    SetReactionInterval(ReactionInterval),
     /// Закрытие панели с сохранением последнего выбранного размера.
     Dismiss,
     /// Переключение автозапуска текущего пользователя.
@@ -511,6 +564,7 @@ impl Panel {
     }
 
     /// Перемещает прикреплённую панель за питомцем, сохраняя активную страницу и фокус.
+    /// Во время захвата ползунка размера сохраняет положение панели.
     /// Значение `false` означает, что панель больше не помещается рядом с кадром.
     ///
     /// # Errors
@@ -520,6 +574,14 @@ impl Panel {
         let Anchor::Pet(previous) = self.anchor else {
             return Ok(true);
         };
+        // SAFETY: Окно панели и захват принадлежат текущему потоку.
+        let sizing = unsafe {
+            let capture = GetCapture();
+            !capture.is_null() && capture == GetDlgItem(self.hwnd, SLIDER)
+        };
+        if sizing {
+            return Ok(true);
+        }
         if !desktop_changed
             && previous.draw_origin() == frame.draw_origin()
             && previous.size == frame.size
@@ -707,6 +769,14 @@ impl Panel {
                 OPEN_ACTIVITIES => Some(Event::OpenActivities),
                 RESTART => Some(Event::Restart),
                 CLOSE => Some(Event::Close),
+                value if value & INTERVAL_MESSAGE != 0 => {
+                    let minutes = u32::try_from(value ^ INTERVAL_MESSAGE).ok()?;
+                    (ReactionInterval::MIN_MINUTES..=ReactionInterval::MAX_MINUTES)
+                        .contains(&minutes)
+                        .then(|| {
+                            Event::SetReactionInterval(ReactionInterval::from_minutes(minutes))
+                        })
+                }
                 value if value & ACTIVITY_MESSAGE != 0 => {
                     let id = i32::try_from(value ^ ACTIVITY_MESSAGE).ok()?;
                     ActivityCommand::from_control(id).map(Event::Activity)
@@ -845,12 +915,6 @@ fn position(cursor: Point, width: i32, height: i32, area: Option<RECT>) -> Point
     )
 }
 
-fn set_value(window: HWND, percent: u32) {
-    let text = wide(&format!(resource!(SIZE_VALUE), percent = percent));
-    // SAFETY: GetDlgItem получает живого родителя, строка действует до конца SetWindowTextW.
-    unsafe { SetWindowTextW(GetDlgItem(window, VALUE), text.as_ptr()) };
-}
-
 fn icon_button_text(variant: IconVariant) -> &'static str {
     match variant {
         IconVariant::Amber => resource!(ICON_AMBER),
@@ -906,24 +970,34 @@ unsafe extern "system" fn panel_proc(
             0
         }
         WM_HSCROLL => {
+            let control = lparam as HWND;
+            if control.is_null() {
+                return 0;
+            }
             // SAFETY: WM_HSCROLL дочернего trackbar несёт его HWND в lparam.
-            let percent = unsafe {
-                let slider = GetDlgItem(hwnd, SLIDER);
-                if slider.is_null() || lparam as HWND != slider {
+            let id = unsafe { GetDlgCtrlID(control) };
+            let slider = match id {
+                SLIDER => Slider::Size,
+                INTERVAL_SLIDER => Slider::ReactionInterval,
+                _ => return 0,
+            };
+            // SAFETY: Оба HWND действительны, GetDlgItem проверяет контрол текущей панели.
+            let value = unsafe {
+                if GetDlgItem(hwnd, id) != control {
                     return 0;
                 }
                 // Нативный контрол может пометить только прежнюю и новую позицию бегунка.
                 // Собственная шкала перекрашивается целиком.
-                InvalidateRect(slider, null(), 0);
-                SendMessageW(slider, TBM_GETPOS, 0, 0) as u32
+                InvalidateRect(control, null(), 0);
+                SendMessageW(control, TBM_GETPOS, 0, 0) as u32
             };
-            set_value(hwnd, percent);
-            let commit = if wparam & 0xFFFF == TB_ENDTRACK as usize {
-                COMMIT_SIZE
-            } else {
-                0
+            slider.set_value(hwnd, value);
+            let event = match slider {
+                Slider::ReactionInterval => INTERVAL_MESSAGE,
+                Slider::Size if wparam & 0xFFFF == TB_ENDTRACK as usize => COMMIT_SIZE,
+                Slider::Size => 0,
             };
-            post(hwnd, percent as usize | commit);
+            post(hwnd, value as usize | event);
             0
         }
         WM_COMMAND if (wparam >> 16) & 0xFFFF == BN_CLICKED as WPARAM => {
@@ -962,7 +1036,7 @@ unsafe extern "system" fn panel_proc(
             // SAFETY: Сообщение несёт HDC и HWND дочернего статического текста.
             unsafe {
                 let dc = wparam as _;
-                let color = if GetDlgCtrlID(lparam as HWND) == VALUE {
+                let color = if matches!(GetDlgCtrlID(lparam as HWND), VALUE | INTERVAL_VALUE) {
                     design::ACCENT
                 } else {
                     design::TEXT
@@ -982,7 +1056,9 @@ unsafe extern "system" fn panel_proc(
         WM_NOTIFY if lparam != 0 => {
             // SAFETY: WM_NOTIFY даёт NMHDR, а NM_CUSTOMDRAW начинается с заголовка NMHDR.
             let header = unsafe { &*(lparam as *const NMHDR) };
-            if header.idFrom == SLIDER as usize && header.code == NM_CUSTOMDRAW {
+            if (header.idFrom == SLIDER as usize || header.idFrom == INTERVAL_SLIDER as usize)
+                && header.code == NM_CUSTOMDRAW
+            {
                 return design::paint_slider(unsafe { &*(lparam as *const NMCUSTOMDRAW) });
             }
             0
@@ -999,13 +1075,15 @@ mod tests {
     use windows_sys::Win32::{
         System::Threading::GetCurrentThreadId,
         UI::{
+            Controls::TBM_GETTHUMBRECT,
             Input::KeyboardAndMouse::{
-                GetActiveWindow, GetFocus, SetActiveWindow, VK_SPACE, VK_TAB,
+                GetActiveWindow, GetCapture, GetFocus, SetActiveWindow, VK_RIGHT, VK_SPACE, VK_TAB,
             },
             WindowsAndMessaging::{
-                BM_CLICK, CWPSTRUCT, CallNextHookEx, FindWindowExW, GetLayeredWindowAttributes,
-                GetWindowRect, GetWindowTextW, IsWindowVisible, PM_REMOVE, PeekMessageW,
-                SetWindowsHookExW, UnhookWindowsHookEx, WH_CALLWNDPROC, WM_GETICON, WM_KEYUP,
+                BM_CLICK, CWPSTRUCT, CallNextHookEx, FindWindowExW, GetClientRect,
+                GetLayeredWindowAttributes, GetWindowRect, GetWindowTextW, IsWindowVisible,
+                PM_REMOVE, PeekMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_CALLWNDPROC,
+                WM_CANCELMODE, WM_GETICON, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
                 WM_SHOWWINDOW,
             },
         },
@@ -1115,6 +1193,7 @@ mod tests {
     fn test_settings() -> Content {
         Content::Settings {
             size: Size::NORMAL,
+            reaction_interval: ReactionInterval::DEFAULT,
             autostart: Some(false),
             visible: true,
             update: UpdateStatus::Check,
@@ -1246,7 +1325,7 @@ mod tests {
                 !activities.is_null(),
                 "settings must expose the activities button"
             );
-            for _ in 0..5 {
+            for _ in 0..6 {
                 if GetFocus() == activities {
                     break;
                 }
@@ -1592,6 +1671,151 @@ mod tests {
     }
 
     #[test]
+    fn the_random_reaction_interval_reports_keyboard_and_mouse_changes() {
+        let owner = test_owner();
+        let panel = Panel::open(
+            owner.0,
+            Point::new(0, 0),
+            test_settings(),
+            IconVariant::Amber,
+        )
+        .unwrap();
+
+        // SAFETY: Тест обращается к контролам текущего потока и живым буферам Win32.
+        unsafe {
+            let slider = GetDlgItem(panel.hwnd, INTERVAL_SLIDER);
+            let value = GetDlgItem(panel.hwnd, INTERVAL_VALUE);
+            let label = || {
+                let mut text = [0; 32];
+                let length = GetWindowTextW(value, text.as_mut_ptr(), text.len() as i32);
+                String::from_utf16_lossy(&text[..length as usize])
+            };
+            let selected_minutes = || {
+                let mut queued = MSG::default();
+                let mut selected = None;
+                while PeekMessageW(&mut queued, owner.0, MESSAGE, MESSAGE, PM_REMOVE) != 0 {
+                    if let Some(Event::SetReactionInterval(interval)) = panel.event(&queued) {
+                        selected = Some(interval.minutes());
+                    }
+                }
+                selected.expect("изменение ползунка должно дойти до владельца")
+            };
+            assert_eq!(
+                label(),
+                format!(resource!(REACTION_INTERVAL_VALUE), minutes = 3)
+            );
+            assert!(panel.handle_navigation(&MSG {
+                hwnd: GetFocus(),
+                message: WM_KEYDOWN,
+                wParam: VK_TAB as WPARAM,
+                ..MSG::default()
+            }));
+            assert_eq!(GetFocus(), slider);
+            SendMessageW(slider, WM_KEYDOWN, VK_RIGHT as WPARAM, 0);
+            SendMessageW(slider, WM_KEYUP, VK_RIGHT as WPARAM, 0);
+            assert_eq!(selected_minutes(), 4);
+            assert_eq!(
+                label(),
+                format!(resource!(REACTION_INTERVAL_VALUE), minutes = 4)
+            );
+
+            let mut bounds = RECT::default();
+            assert_ne!(GetClientRect(slider, &mut bounds), 0);
+            let mut thumb = RECT::default();
+            SendMessageW(slider, TBM_GETTHUMBRECT, 0, (&raw mut thumb) as LPARAM);
+            let y = (thumb.top + thumb.bottom) / 2;
+            let x = (thumb.left + thumb.right) / 2;
+            let start = (y << 16 | x) as LPARAM;
+            let end = (y << 16 | (x + bounds.right / 3)) as LPARAM;
+            SendMessageW(slider, WM_LBUTTONDOWN, 1, start);
+            SendMessageW(slider, WM_MOUSEMOVE, 1, end);
+            SendMessageW(slider, WM_LBUTTONUP, 0, end);
+            let minutes = selected_minutes();
+            assert!(minutes > 4);
+            assert_eq!(
+                label(),
+                format!(resource!(REACTION_INTERVAL_VALUE), minutes = minutes)
+            );
+        }
+    }
+
+    #[test]
+    fn both_sliders_select_the_pressed_position_and_keep_dragging_outside_the_row() {
+        let owner = test_owner();
+        let panel = Panel::open(
+            owner.0,
+            Point::new(0, 0),
+            test_settings(),
+            IconVariant::Amber,
+        )
+        .unwrap();
+
+        for (id, minimum, maximum) in [(SLIDER, 20, 200), (INTERVAL_SLIDER, 1, 60)] {
+            // SAFETY: Тест отправляет числовые координаты контролу текущего потока.
+            unsafe {
+                let control = GetDlgItem(panel.hwnd, id);
+                let mut bounds = RECT::default();
+                assert_ne!(GetClientRect(control, &mut bounds), 0);
+                let position = || SendMessageW(control, TBM_GETPOS, 0, 0);
+                let near_right_edge = (1 << 16 | (bounds.right - 2)) as LPARAM;
+                let left_of_the_control = (-12i16) as u16 as LPARAM;
+
+                SendMessageW(control, WM_LBUTTONDOWN, 1, near_right_edge);
+                assert_eq!(position(), maximum);
+                assert_eq!(GetCapture(), control);
+                SendMessageW(control, WM_MOUSEMOVE, 1, left_of_the_control);
+                assert_eq!(position(), minimum);
+                if id == INTERVAL_SLIDER {
+                    let ends = design::slider_ends(bounds.right, design::panel_dpi(panel.hwnd));
+                    let next_pixel = ends[0] + 1;
+                    SendMessageW(control, WM_MOUSEMOVE, 1, next_pixel as LPARAM);
+                    assert_eq!(position(), 1);
+                    assert_eq!(slider::marker(control, ends), next_pixel);
+                }
+                SendMessageW(control, WM_LBUTTONUP, 0, left_of_the_control);
+                assert!(GetCapture().is_null());
+                SendMessageW(control, WM_MOUSEMOVE, 0, near_right_edge);
+                assert_eq!(position(), minimum);
+
+                let middle = (bounds.right / 2) as LPARAM;
+                SendMessageW(control, WM_LBUTTONDOWN, 1, middle);
+                assert!((position() - (minimum + maximum) / 2).abs() <= 1);
+                SendMessageW(control, WM_CANCELMODE, 0, 0);
+                assert!(GetCapture().is_null());
+            }
+        }
+    }
+
+    #[test]
+    fn the_attached_panel_keeps_its_position_during_a_size_slider_drag() {
+        let owner = test_owner();
+        let original = Frame {
+            origin: Point::new(250, 250),
+            size: Size::NORMAL,
+            pose: crate::pet::Pose::Idle,
+            mirrored: false,
+        };
+        let mut panel = Panel::open_for_pet(owner.0, original, IconVariant::Amber).unwrap();
+        panel.replace(test_settings(), IconVariant::Amber).unwrap();
+        let before = panel.placement().origin;
+        let moved = Frame {
+            origin: Point::new(340, 250),
+            size: Size::from_percent(120),
+            ..original
+        };
+        // SAFETY: Сообщения отправляются ползунку текущего потока.
+        unsafe {
+            let control = GetDlgItem(panel.hwnd, SLIDER);
+            SendMessageW(control, WM_LBUTTONDOWN, 1, 30);
+            assert!(panel.follow(moved, false).unwrap());
+            assert_eq!(panel.placement().origin, before);
+            SendMessageW(control, WM_LBUTTONUP, 0, 30);
+        }
+        assert!(panel.follow(moved, false).unwrap());
+        assert_ne!(panel.placement().origin, before);
+    }
+
+    #[test]
     fn icon_button_accepts_click_and_keyboard_without_losing_focus_on_update() {
         let owner = test_owner();
         let mut panel = Panel::open(
@@ -1610,6 +1834,14 @@ mod tests {
             assert_eq!(GetFocus(), slider);
             assert!(panel.handle_navigation(&MSG {
                 hwnd: slider,
+                message: WM_KEYDOWN,
+                wParam: VK_TAB as WPARAM,
+                ..MSG::default()
+            }));
+            let interval_slider = GetDlgItem(panel.hwnd, INTERVAL_SLIDER);
+            assert_eq!(GetFocus(), interval_slider);
+            assert!(panel.handle_navigation(&MSG {
+                hwnd: interval_slider,
                 message: WM_KEYDOWN,
                 wParam: VK_TAB as WPARAM,
                 ..MSG::default()

@@ -23,7 +23,7 @@ use routine::Routine;
 use traversal::{Jump, LeafSite, LeafStep, Walk, plan_leaf_route, random_leaf_site};
 
 pub(crate) use physics::{Desktop, Ledge, Monitor, Side, WindowId};
-pub(crate) use routine::Speech;
+pub(crate) use routine::{ReactionInterval, Speech};
 
 // Координаты опоры лап в исходном холсте совпадают у всех поз.
 const PAWS_X: i32 = 68;
@@ -125,6 +125,8 @@ pub(crate) enum Action {
     Cancel,
     /// Изменение размера из настроек питомца.
     Resize(Size),
+    /// Устанавливает период случайных действий и начинает новый отсчёт при его изменении.
+    SetReactionInterval(ReactionInterval),
     /// Показывает или скрывает питомца в текущем сеансе.
     SetVisible(bool),
     /// Заменяет геометрию опор снимком рабочего стола.
@@ -135,7 +137,7 @@ pub(crate) enum Action {
     UserInput,
     /// Приостанавливает или возобновляет учёт времени использования компьютера.
     UsagePaused(bool),
-    /// Учитывает открытие панели при планировании реакций в простое.
+    /// Приостанавливает случайные действия, пока открыта панель.
     MenuOpen(bool),
     /// Наступление очередного момента проверки кадра.
     Tick,
@@ -291,7 +293,7 @@ impl Pet {
         }
         if let Action::MenuOpen(open) = action {
             self.menu_open = open;
-            self.sync_idle(now);
+            self.sync_reactions(now);
             return;
         }
         if matches!(
@@ -322,6 +324,9 @@ impl Pet {
                 self.stroke = None;
             }
             Action::Resize(size) => self.resize(size, now),
+            Action::SetReactionInterval(interval) => {
+                self.routine.set_reaction_interval(interval, now)
+            }
             Action::SetVisible(visible) => {
                 self.restore_stretch = visible && (!self.visible || self.restore_stretch);
                 self.visible = visible;
@@ -500,8 +505,8 @@ impl Pet {
     }
 
     fn advance_routine(&mut self, now: Duration) {
-        self.sync_idle(now);
-        if self.routine.idle_due(now)
+        self.sync_reactions(now);
+        if self.routine.reaction_due(now)
             && self.press.is_none()
             && self.game.is_none()
             && self.leaf.is_none()
@@ -519,10 +524,10 @@ impl Pet {
         self.routine.advance(now, self.visible);
     }
 
-    fn sync_idle(&mut self, now: Duration) {
+    fn sync_reactions(&mut self, now: Duration) {
         let awake = !matches!(self.motion, Motion::Sleeping(_));
         self.routine
-            .set_idle_enabled(self.visible && awake && !self.menu_open, now);
+            .set_reactions_enabled(self.visible && awake && !self.menu_open, now);
     }
 
     fn speak(&mut self, now: Duration) {
@@ -1361,7 +1366,7 @@ mod tests {
     }
 
     #[test]
-    fn an_awake_pet_reacts_after_each_three_minutes_without_input() {
+    fn an_awake_pet_chooses_between_different_random_reactions() {
         let origin = Point::new(100, 744);
         let mut outcomes = Vec::new();
         for seed in 0..12 {
@@ -1374,7 +1379,7 @@ mod tests {
             );
             let rest = pet.view(at(0)).frame;
             pet.update(Action::UserInput, at(20_000));
-            for millis in [199_999, 379_999] {
+            for millis in [179_999, 359_999] {
                 pet.update(Action::Tick, at(millis));
                 let before = pet.view(at(millis));
                 assert_eq!(before.frame, rest);
@@ -1399,7 +1404,63 @@ mod tests {
     }
 
     #[test]
-    fn putting_the_pet_to_sleep_disables_idle_reactions_until_after_waking() {
+    fn random_reactions_stay_on_schedule_during_session_input() {
+        let mut pet = Pet::new(
+            Point::new(100, 744),
+            Point::new(4, 4),
+            Size::NORMAL,
+            desktop(vec![]),
+        );
+        for millis in [30_000, 60_000, 90_000, 120_000, 150_000, 179_999] {
+            pet.update(Action::UserInput, at(millis));
+        }
+
+        assert_eq!(pet.wake_at(), Some(at(180_000)));
+        pet.update(Action::Tick, at(180_000));
+        let view = pet.view(at(180_100));
+        assert!(view.frame.pose != Pose::Idle || view.speech.is_some());
+        pet.update(Action::Tick, at(200_000));
+        assert_eq!(pet.wake_at(), Some(at(360_000)));
+    }
+
+    #[test]
+    fn changing_the_random_reaction_interval_restarts_the_countdown() {
+        let mut pet = Pet::new(
+            Point::new(100, 744),
+            Point::new(4, 4),
+            Size::NORMAL,
+            desktop(vec![]),
+        );
+        pet.update(
+            Action::SetReactionInterval(ReactionInterval::from_minutes(2)),
+            at(70_000),
+        );
+        assert_eq!(pet.wake_at(), Some(at(190_000)));
+        pet.update(Action::Tick, at(189_999));
+        assert_eq!(pet.view(at(189_999)).frame.pose, Pose::Idle);
+        assert!(pet.view(at(189_999)).speech.is_none());
+        pet.update(Action::Tick, at(190_000));
+        let view = pet.view(at(190_100));
+        assert!(view.frame.pose != Pose::Idle || view.speech.is_some());
+        pet.update(Action::Tick, at(210_000));
+        assert_eq!(pet.wake_at(), Some(at(310_000)));
+    }
+
+    #[test]
+    fn the_random_reaction_countdown_restarts_when_the_menu_closes() {
+        let mut pet = seated(Point::new(100, 500));
+        pet.update(Action::MenuOpen(true), at(10_000));
+        pet.update(
+            Action::SetReactionInterval(ReactionInterval::from_minutes(1)),
+            at(20_000),
+        );
+        assert_eq!(pet.wake_at(), None);
+        pet.update(Action::MenuOpen(false), at(220_000));
+        assert_eq!(pet.wake_at(), Some(at(280_000)));
+    }
+
+    #[test]
+    fn putting_the_pet_to_sleep_disables_random_reactions_until_after_waking() {
         let mut pet = Pet::new(
             Point::new(100, 744),
             Point::new(4, 4),
@@ -1427,7 +1488,7 @@ mod tests {
 
     #[test]
     fn the_pet_can_show_a_line_without_starting_a_frame_timer() {
-        let idle_deadline = at(180_000);
+        let reaction_deadline = at(180_000);
         let mut pet = (0..12)
             .find_map(|seed| {
                 let mut pet = Pet::with_seed(
@@ -1437,11 +1498,11 @@ mod tests {
                     desktop(vec![]),
                     seed,
                 );
-                pet.update(Action::Tick, idle_deadline);
-                pet.view(idle_deadline).speech.map(|_| pet)
+                pet.update(Action::Tick, reaction_deadline);
+                pet.view(reaction_deadline).speech.map(|_| pet)
             })
-            .expect("an idle reaction can show a line");
-        let speaking = pet.view(idle_deadline);
+            .expect("a random reaction can show a line");
+        let speaking = pet.view(reaction_deadline);
         assert!(
             speaking
                 .speech
