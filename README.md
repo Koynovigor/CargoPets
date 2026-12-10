@@ -6,19 +6,24 @@ CargoPets добавляет на рабочий стол Windows питомца
 
 **Только для личного некоммерческого использования.** [Условия лицензии](LICENSE)
 
-<img alt="CargoPets" height="248" src="assets/brand/cargopets-amber.png" width="248"/>
-<img alt="CargoPets" height="248" src="assets/brand/cargopets-purple.png" width="248"/>
+<p>
+  <img alt="CargoPets" src="assets/brand/cargopets-amber.png" width="30%"/>
+  <img alt="CargoPets" src="assets/brand/cargopets-purple.png" width="30%"/>
+</p>
 
 ## Питомцы
 
 ### Жирафик
-<img alt="CargoPets" height="148" src="assets/cat/airborne.png" width="148"/>
-<img alt="CargoPets" height="148" src="assets/cat/crouch.png" width="148"/>
-<img alt="CargoPets" height="148" src="assets/cat/descent.png" width="148"/>
-<img alt="CargoPets" height="148" src="assets/cat/idle.png" width="148"/>
-<img alt="CargoPets" height="148" src="assets/cat/landing.png" width="148"/>
-<img alt="CargoPets" height="148" src="assets/cat/recovery.png" width="148"/>
-<img alt="CargoPets" height="148" src="assets/cat/takeoff.png" width="148"/>
+
+<p>
+  <img alt="CargoPets" src="assets/cat/airborne.png" width="12%"/>
+  <img alt="CargoPets" src="assets/cat/crouch.png" width="12%"/>
+  <img alt="CargoPets" src="assets/cat/descent.png" width="12%"/>
+  <img alt="CargoPets" src="assets/cat/idle.png" width="12%"/>
+  <img alt="CargoPets" src="assets/cat/landing.png" width="12%"/>
+  <img alt="CargoPets" src="assets/cat/recovery.png" width="12%"/>
+  <img alt="CargoPets" src="assets/cat/takeoff.png" width="12%"/>
+</p>
 
 ## Установка
 
