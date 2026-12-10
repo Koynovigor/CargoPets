@@ -14,8 +14,8 @@ GitHub Actions проверяет форматирование, Clippy, тест
 Эта версия записывается в свойства `CargoPets.exe`, свойства установщика и запись установленного приложения в Windows.
 При локальной сборке без этой переменной свойства `CargoPets.exe` получают версию из [Cargo.toml](../Cargo.toml).
 Workflow собирает графический установщик через [Inno Setup](../installer/CargoPets.iss) и сверяет версии обоих EXE с тегом.
-Проверки охватывают первичную установку в выбранную папку, обновление с сохранением пути, установку без ярлыков, оба значка и удаление.
-Для ZIP он проверяет первичную установку через PowerShell, замену EXE при обновлении и путь в ярлыке.
+Проверки охватывают регистрацию в списке приложений, первичную установку в выбранную папку, запуск из меню «Пуск», обновление с сохранением пути, установку без ярлыков, оба значка и удаление.
+Для ZIP проверяются запуск после распаковки, отсутствие новой регистрации или ярлыков и обновление рядом с зарегистрированной установкой.
 После успешных проверок он публикует GitHub Release с автоматически сформированными примечаниями и назначает его последним релизом.
 
 Проверка в приложении читает тег последнего опубликованного релиза через GitHub REST API.
@@ -23,11 +23,32 @@ Workflow собирает графический установщик через
 Тихое обновление закрывает приложение перед заменой EXE и запускает его из той же папки после работы установщика.
 Для копии, запущенной вне папки зарегистрированной установки, обновление заменяет только `CargoPets.exe`.
 
-- `CargoPets-Setup-x64.exe` устанавливает приложение для текущего пользователя, предлагает выбор папки, двух ярлыков и цвета значка, регистрирует программу удаления и может запустить CargoPets при завершении.
-- `CargoPets-windows-x64.zip` содержит `CargoPets.exe`, `Install-CargoPets.ps1`, каталог `resources` и `LICENSE`.
+- `CargoPets-Setup-x64.exe` устанавливает приложение для текущего пользователя, предлагает выбор папки, двух ярлыков и цвета значка, регистрирует CargoPets в списке приложений и может запустить его при завершении.
+- `CargoPets-windows-x64.zip` содержит готовый к запуску после распаковки `CargoPets.exe` и `LICENSE`.
 
 Стабильное имя установщика используется в [прямой ссылке на скачивание](https://github.com/Koynovigor/CargoPets/releases/latest/download/CargoPets-Setup-x64.exe).
 Ссылка становится доступна после первой публикации.
+
+## Локальная сборка
+
+Запустите команды из корня проекта, указав версию релиза и путь к установленному Inno Setup 6.
+
+```powershell
+$env:CARGOPETS_RELEASE_VERSION = '0.1.0'
+cargo +stable build --release --locked --target x86_64-pc-windows-msvc
+$output = New-Item -ItemType Directory -Force target/distribution
+$compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+& $compiler "/DAppVersion=$env:CARGOPETS_RELEASE_VERSION" "/O$($output.FullName)" installer/CargoPets.iss
+Compress-Archive -LiteralPath 'target/x86_64-pc-windows-msvc/release/CargoPets.exe', 'LICENSE' `
+    -DestinationPath (Join-Path $output.FullName 'CargoPets-windows-x64.zip') -Force
+```
+
+Для проверки регистрации и запуска передайте оба файла скрипту [Test-Distribution.ps1](../installer/Test-Distribution.ps1) в тестовой учётной записи Windows.
+
+```powershell
+./installer/Test-Distribution.ps1 -SetupPath target/distribution/CargoPets-Setup-x64.exe `
+    -PortableZip target/distribution/CargoPets-windows-x64.zip
+```
 
 ## Подпись Windows
 

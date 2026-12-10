@@ -42,6 +42,8 @@ These instructions apply throughout CargoPets.
   Review module dependencies and the size of the outward API when extending a component.
 - Use the [desktop design system](src/windows/menu/README.md#дизайн-система) when adding settings controls.
   Keep the design tokens and their documented roles in sync and verify mouse and keyboard behavior on Windows.
+- Open the main settings window and show the pet on application launch.
+  Keep the pet running when the main window closes, and keep the pet menu Settings page limited to size, hide, and restart.
 
 ## Implementation and tests
 
@@ -88,6 +90,7 @@ These instructions apply throughout CargoPets.
 
 - Publish the Windows x64 graphical installer and ZIP through the [release workflow](docs/releases.md) on `vA.B.C` tags.
   Keep the setup asset name aligned with the README download URL and verify installation, updates, and graphical uninstall before publication.
+  Verify the installer registers CargoPets in Windows Apps and the portable ZIP runs directly after extraction.
   Derive the published executable and installer versions from the tag and verify the Windows version resources before publishing.
 - Keep installation per user, with the application in a stable location and a shortcut in the system-provided desktop directory.
   Keep graphical updates of registered installations in their existing directories and verify that a different requested path cannot leave a second registered copy behind.

@@ -23,10 +23,10 @@ use crate::{
 };
 
 use super::{
-    ACTIVITIES_BUTTON, ACTIVITY_STATUS, AUTOSTART, ActivityCommand, CLOSE_BUTTON,
-    DISMISS_UPDATE_BUTTON, ICON_BUTTON, Layout, OPEN_BUTTON, PRIMARY_UPDATE_BUTTON, RESTART_BUTTON,
-    SETTINGS_BUTTON, Slider, UPDATE_BUTTON, VISIBILITY, design, icon_button_text, last_error,
-    slider, update_button_enabled, update_button_text,
+    ACTIVITIES_BUTTON, ACTIVITY_STATUS, APP_SETTINGS_BUTTON, AUTOSTART, ActivityCommand,
+    CLOSE_BUTTON, DISMISS_UPDATE_BUTTON, ICON_BUTTON, Layout, OPEN_BUTTON, PRIMARY_UPDATE_BUTTON,
+    RESTART_BUTTON, SETTINGS_BUTTON, Slider, UPDATE_BUTTON, VISIBILITY, design, icon_button_text,
+    last_error, slider, update_button_enabled, update_button_text,
 };
 
 const EDGE: i32 = 14;
@@ -72,6 +72,7 @@ impl PageSize {
 pub(super) struct PageSizes {
     activities: PageSize,
     settings: PageSize,
+    quick_settings: PageSize,
     tray: PageSize,
     update_notice: PageSize,
     status_height: i32,
@@ -174,7 +175,7 @@ impl PageSizes {
             );
             let mut settings = page(
                 resource!(SETTINGS),
-                Some(resource!(NAV_ACTIVITIES)),
+                None,
                 &[
                     longest(&[
                         icon_button_text(IconVariant::Amber),
@@ -188,21 +189,34 @@ impl PageSizes {
                     longest(&[resource!(SHOW), resource!(HIDE)]),
                     update_label,
                 ],
-                settings_width,
+                settings_width.max(360),
             );
-            let available = settings.status_width();
-            for (index, slider) in SETTINGS_SLIDERS.into_iter().enumerate() {
-                let value_width = value_widths[index].min((available - GAP) / 2).max(1);
-                let label_height =
-                    measure.wrapped_height(labels, slider.label(), available - value_width - GAP);
-                let height = values[index]
-                    .iter()
-                    .map(|value| measure.wrapped_height(labels, value, value_width))
-                    .fold(label_height.max(23), i32::max);
-                settings.slider_values[index] = [value_width, height];
-                settings.rows_top += height + SLIDER_PADDING;
-                settings.dimensions[1] += height + SLIDER_PADDING;
-            }
+            let mut quick_settings = page(
+                resource!(SETTINGS),
+                Some(resource!(NAV_ACTIVITIES)),
+                &[resource!(HIDE), resource!(RESTART)],
+                measure.width(labels, Slider::Size.label()) + 2 * EDGE + value_widths[0] + GAP,
+            );
+            let measure_sliders = |page: &mut PageSize, sliders: &[Slider]| {
+                let available = page.status_width();
+                for (index, slider) in sliders.iter().enumerate() {
+                    let value_width = value_widths[index].min((available - GAP) / 2).max(1);
+                    let label_height = measure.wrapped_height(
+                        labels,
+                        slider.label(),
+                        available - value_width - GAP,
+                    );
+                    let height = values[index]
+                        .iter()
+                        .map(|value| measure.wrapped_height(labels, value, value_width))
+                        .fold(label_height.max(23), i32::max);
+                    page.slider_values[index] = [value_width, height];
+                    page.rows_top += height + SLIDER_PADDING;
+                    page.dimensions[1] += height + SLIDER_PADDING;
+                }
+            };
+            measure_sliders(&mut settings, &SETTINGS_SLIDERS);
+            measure_sliders(&mut quick_settings, &[Slider::Size]);
             let activities = page(
                 resource!(ACTIVITIES),
                 Some(resource!(NAV_SETTINGS)),
@@ -222,6 +236,7 @@ impl PageSizes {
             Ok(Self {
                 activities,
                 settings,
+                quick_settings,
                 update_notice: page(
                     resource!(UPDATE_NOTICE),
                     None,
@@ -255,6 +270,7 @@ impl PageSizes {
     pub(super) fn page(&self, content: &Content) -> PageSize {
         match content {
             Content::Settings { .. } => self.settings,
+            Content::QuickSettings { .. } => self.quick_settings,
             Content::Activities => self.activities,
             Content::UpdateNotice => self.update_notice,
             Content::Tray { .. } => self.tray,
@@ -266,7 +282,7 @@ impl PageSizes {
         let [width, height] = self.activities.dimensions;
         let sizes = [
             [width, height + self.status_height],
-            self.settings.dimensions,
+            self.quick_settings.dimensions,
             self.tray.dimensions,
             self.update_notice.dimensions,
         ];
@@ -274,9 +290,9 @@ impl PageSizes {
     }
 }
 
-/// Содержимое всплывающей панели CargoPets.
+/// Содержимое окна приложения или всплывающей панели CargoPets.
 pub(in crate::windows) enum Content {
-    /// Настройки питомца с живым предпросмотром размера.
+    /// Полные настройки приложения с живым предпросмотром размера.
     Settings {
         /// Текущий размер.
         size: Size,
@@ -288,6 +304,11 @@ pub(in crate::windows) enum Content {
         visible: bool,
         /// Состояние проверки или скачивания обновления.
         update: UpdateStatus,
+    },
+    /// Быстрые настройки рядом с питомцем.
+    QuickSettings {
+        /// Текущий размер.
+        size: Size,
     },
     /// Действия питомца и игры.
     Activities,
@@ -304,7 +325,8 @@ impl Content {
     /// Возвращает заголовок окна для средств доступности.
     pub(super) fn title(&self) -> PCWSTR {
         match self {
-            Self::Settings { .. } => resource!(wide TITLE_SETTINGS),
+            Self::Settings { .. } => resource!(wide APP_NAME),
+            Self::QuickSettings { .. } => resource!(wide TITLE_SETTINGS),
             Self::Activities => resource!(wide TITLE_ACTIVITIES),
             Self::UpdateNotice => resource!(wide UPDATE_NOTICE),
             Self::Tray { .. } => resource!(wide TITLE_TRAY),
@@ -334,6 +356,7 @@ impl Content {
                 update,
                 variant,
             ),
+            Self::QuickSettings { size } => quick_settings(layout, page, size),
             Self::Activities => activities(layout, page),
             Self::UpdateNotice => update_notice(layout, page),
             Self::Tray { visible } => tray_actions(layout, page, visible),
@@ -380,12 +403,7 @@ fn settings(
     update: UpdateStatus,
     variant: IconVariant,
 ) -> io::Result<HWND> {
-    header(
-        layout,
-        page,
-        resource!(SETTINGS),
-        Some((resource!(NAV_ACTIVITIES), ACTIVITIES_BUTTON)),
-    )?;
+    header(layout, page, resource!(SETTINGS), None)?;
     let [size_slider, interval_slider] = SETTINGS_SLIDERS;
     let [size_value, interval_value] = values;
     let [size_metrics, interval_metrics] = page.slider_values;
@@ -400,20 +418,14 @@ fn settings(
         y + size_metrics[1] + SLIDER_PADDING,
         available,
     )?;
-    let (autostart_label, style) = match autostart {
-        Some(true) => (resource!(AUTOSTART_ENABLED), 0),
-        Some(false) => (resource!(AUTOSTART_DISABLED), 0),
-        None => (resource!(AUTOSTART_UNAVAILABLE), WS_DISABLED),
-    };
-    let visibility = if visible {
-        resource!(HIDE)
-    } else {
-        resource!(SHOW)
-    };
     for (index, (label, id, style)) in [
         (icon_button_text(variant), ICON_BUTTON, 0),
-        (autostart_label, AUTOSTART, style),
-        (visibility, VISIBILITY, 0),
+        (
+            autostart_text(autostart),
+            AUTOSTART,
+            if autostart.is_some() { 0 } else { WS_DISABLED },
+        ),
+        (visibility_text(visible), VISIBILITY, 0),
         (
             update_button_text(update),
             UPDATE_BUTTON,
@@ -429,6 +441,44 @@ fn settings(
     {
         layout.button(label, id, style, row(page, index))?;
     }
+    Ok(focus)
+}
+
+/// Подпись текущего состояния автозапуска.
+pub(super) fn autostart_text(enabled: Option<bool>) -> &'static str {
+    match enabled {
+        Some(true) => resource!(AUTOSTART_ENABLED),
+        Some(false) => resource!(AUTOSTART_DISABLED),
+        None => resource!(AUTOSTART_UNAVAILABLE),
+    }
+}
+
+/// Подпись действия, доступного при текущей видимости питомца.
+pub(super) fn visibility_text(visible: bool) -> &'static str {
+    if visible {
+        resource!(HIDE)
+    } else {
+        resource!(SHOW)
+    }
+}
+
+fn quick_settings(layout: &Layout, page: PageSize, size: Size) -> io::Result<HWND> {
+    header(
+        layout,
+        page,
+        resource!(SETTINGS),
+        Some((resource!(NAV_ACTIVITIES), ACTIVITIES_BUTTON)),
+    )?;
+    let focus = install_slider(
+        layout,
+        Slider::Size,
+        size.percent(),
+        page.slider_values[0],
+        page.header_height + 2,
+        page.status_width(),
+    )?;
+    layout.button(resource!(HIDE), VISIBILITY, 0, row(page, 0))?;
+    layout.button(resource!(RESTART), RESTART_BUTTON, 0, row(page, 1))?;
     Ok(focus)
 }
 
@@ -507,7 +557,7 @@ fn tray_actions(layout: &Layout, page: PageSize, visible: bool) -> io::Result<HW
     header(layout, page, resource!(APP_NAME), None)?;
     let open = layout.button(resource!(OPEN), OPEN_BUTTON, 0, row(page, 0))?;
     for (index, (label, id, style)) in [
-        (resource!(SETTINGS), SETTINGS_BUTTON, 0),
+        (resource!(SETTINGS), APP_SETTINGS_BUTTON, 0),
         (
             resource!(HIDE),
             VISIBILITY,

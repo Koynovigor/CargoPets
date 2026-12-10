@@ -37,30 +37,10 @@ jobs:
       - name: Build Windows x64 executable
         run: cargo +stable build --release --locked --target x86_64-pc-windows-msvc
 
-      - name: Package and verify installer
+      - name: Build portable ZIP
         shell: pwsh
         run: |
-          $stage = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'cargopets-package')
-          Copy-Item target/x86_64-pc-windows-msvc/release/CargoPets.exe, Install-CargoPets.ps1, LICENSE -Destination $stage.FullName
-          Copy-Item resources -Recurse -Destination $stage.FullName
-          Compress-Archive -Path "$($stage.FullName)/*" -DestinationPath CargoPets-windows-x64.zip
-
-          $expanded = Join-Path $env:RUNNER_TEMP 'cargopets-expanded'
-          $install = Join-Path $env:RUNNER_TEMP 'cargopets-installed'
-          $desktop = Join-Path $env:RUNNER_TEMP 'cargopets-desktop'
-          Expand-Archive -LiteralPath CargoPets-windows-x64.zip -DestinationPath $expanded
-          $installer = Join-Path $expanded 'Install-CargoPets.ps1'
-          $expected = (Get-FileHash (Join-Path $expanded 'CargoPets.exe')).Hash
-          $binary = Join-Path $install 'CargoPets.exe'
-          & $installer -InstallDirectory $install -ShortcutDirectory $desktop
-          if ((Get-FileHash $binary).Hash -ne $expected) { throw 'Installed executable does not match the package.' }
-
-          Set-Content -LiteralPath $binary -Value 'Previous installation'
-          & $installer -InstallDirectory $install -ShortcutDirectory $desktop
-          if ((Get-FileHash $binary).Hash -ne $expected) { throw 'Installer did not replace the previous executable.' }
-          $shell = New-Object -ComObject WScript.Shell
-          $shortcut = $shell.CreateShortcut((Get-Item -LiteralPath (Join-Path $desktop 'CargoPets.lnk')).FullName)
-          if ($shortcut.TargetPath -ne $binary) { throw 'The shortcut points to the wrong executable.' }
+          Compress-Archive -LiteralPath 'target/x86_64-pc-windows-msvc/release/CargoPets.exe', 'LICENSE' -DestinationPath CargoPets-windows-x64.zip
 
       - name: Build graphical installer
         shell: pwsh
@@ -82,57 +62,9 @@ jobs:
             }
           }
 
-      - name: Verify graphical installation and removal
+      - name: Verify portable launch, registration, updates and removal
         shell: pwsh
-        run: |
-          $installed = Join-Path $env:RUNNER_TEMP 'cargopets setup test'
-          $redirected = Join-Path $env:RUNNER_TEMP 'cargopets requested move'
-          $binary = Join-Path $installed 'CargoPets.exe'
-          $shortcut = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'CargoPets.lnk'
-          $startMenu = Join-Path ([Environment]::GetFolderPath('Programs')) 'CargoPets.lnk'
-          $expected = (Get-FileHash target/x86_64-pc-windows-msvc/release/CargoPets.exe).Hash
-          $quiet = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
-          $arguments = $quiet + "/DIR=`"$installed`""
-          $preferences = 'HKCU:\Software\CargoPets'
-          if (!(Test-Path $preferences)) { New-Item -Path $preferences | Out-Null }
-          foreach ($variant in 0, 1) {
-            $color = @('amber', 'purple')[$variant]
-            New-ItemProperty -Path $preferences -Name IconVariant -Value $variant -PropertyType DWord -Force | Out-Null
-            $installArguments = $arguments
-            if ($variant -eq 1) {
-              Set-Content -LiteralPath $binary -Value 'Previous installation'
-              $installArguments = $quiet + "/DIR=`"$redirected`""
-            }
-            $setup = Start-Process -WindowStyle Hidden .\CargoPets-Setup-x64.exe -ArgumentList ($installArguments + '/TASKS=desktopicon,startmenuicon') -Wait -PassThru
-            if ($setup.ExitCode -ne 0) { throw "Setup failed ($($setup.ExitCode))." }
-            if (Test-Path -LiteralPath $redirected) { throw 'Setup moved the existing installation.' }
-            if ((Get-FileHash $binary).Hash -ne $expected) { throw 'Installed executable does not match the build.' }
-            $icon = Join-Path $installed 'CargoPets.ico'
-            if ((Get-FileHash $icon).Hash -ne (Get-FileHash "assets/brand/cargopets-$color.ico").Hash) { throw 'Setup installed the wrong icon.' }
-            $shell = New-Object -ComObject WScript.Shell
-            foreach ($path in $shortcut, $startMenu) {
-              $link = $shell.CreateShortcut((Get-Item -LiteralPath $path).FullName)
-              if ($link.TargetPath -ne $binary -or $link.IconLocation -ne "$icon,0") { throw 'The shortcut points to the wrong executable or icon.' }
-            }
-          }
-          $portable = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'cargopets portable update')).FullName
-          $portableBinary = Join-Path $portable 'CargoPets.exe'
-          Set-Content -LiteralPath $portableBinary -Value 'Previous portable version'
-          $setup = Start-Process -WindowStyle Hidden .\CargoPets-Setup-x64.exe -ArgumentList ($quiet + '/CARGOPETSUPDATE=1' + "/DIR=`"$portable`"") -Wait -PassThru
-          if ($setup.ExitCode -ne 0 -or (Get-FileHash $portableBinary).Hash -ne $expected) { throw 'Portable update failed.' }
-          if ((Get-ChildItem -LiteralPath $portable -Force).Count -ne 1) { throw 'Portable update installed additional files.' }
-          foreach ($path in $shortcut, $startMenu) {
-            if ($shell.CreateShortcut($path).TargetPath -ne $binary) { throw 'Portable update changed the registered installation shortcuts.' }
-          }
-          foreach ($attempt in 1..2) {
-            $uninstaller = Get-Item -LiteralPath (Join-Path $installed 'unins000.exe')
-            $remove = Start-Process -WindowStyle Hidden $uninstaller.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
-            if ($remove.ExitCode -ne 0 -or (Test-Path $binary) -or (Test-Path $shortcut) -or (Test-Path $startMenu)) { throw 'Uninstall failed.' }
-            if ($attempt -eq 1) {
-              $setup = Start-Process -WindowStyle Hidden .\CargoPets-Setup-x64.exe -ArgumentList ($arguments + '/MERGETASKS=!desktopicon,!startmenuicon') -Wait -PassThru
-              if ($setup.ExitCode -ne 0 -or !(Test-Path $binary) -or (Test-Path $shortcut) -or (Test-Path $startMenu)) { throw 'Installation without shortcuts failed.' }
-            }
-          }
+        run: ./installer/Test-Distribution.ps1 -SetupPath ./CargoPets-Setup-x64.exe -PortableZip ./CargoPets-windows-x64.zip
 
       - name: Publish GitHub Release
         env:

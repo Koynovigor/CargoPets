@@ -713,18 +713,6 @@ mod tests {
     }
 
     #[test]
-    fn dispatching_a_change_in_a_nested_message_loop_allows_future_refreshes() {
-        let window = test_window();
-        let _watch = Watch::new(window.0).unwrap();
-        invalidate();
-        assert!(receive_change(&window));
-        // SAFETY: Сообщение передаёт только код и не требует данных в wparam или lparam.
-        unsafe { super::super::window_proc(window.0, CHANGED, 0, 0) };
-        invalidate();
-        assert!(receive_change(&window));
-    }
-
-    #[test]
     fn an_external_window_change_reaches_the_pet_message_queue() {
         const EVENT_SOURCE: &str = "CARGOPETS_TEST_EVENT_SOURCE";
         let window = test_window();

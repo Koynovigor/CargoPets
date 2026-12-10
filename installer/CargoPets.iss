@@ -21,6 +21,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.15063
 LicenseFile=..\LICENSE
 SetupIconFile=..\assets\brand\cargopets-amber.ico
+UninstallDisplayName=CargoPets
 UninstallDisplayIcon={app}\CargoPets.exe
 Uninstallable=not IsPortableUpdate
 CloseApplications=yes

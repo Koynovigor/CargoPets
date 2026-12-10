@@ -1,0 +1,268 @@
+use std::time::Duration;
+
+use crate::pet::{
+    Desktop, PAWS_Y, PetCommand, Point, Size,
+    animation::{self, Animation, LAND_HARD, LAND_SOFT},
+    physics::Fall,
+    traversal::{Jump, LeafSite, Walk},
+};
+
+const HARD_IMPACT_SPEED: f64 = 500.0;
+
+use super::{Motion, Pet, Press};
+
+impl Pet {
+    /// Меняет масштаб и пересчитывает требования к высоте над опорой.
+    pub(super) fn resize(&mut self, size: Size, now: Duration) {
+        if self.size == size {
+            return;
+        }
+        self.size = size;
+        self.desktop.set_headroom(size.scale(PAWS_Y));
+        self.press = None;
+        self.stroke = None;
+        self.game = None;
+        if matches!(self.motion, Motion::Walk(_) | Motion::LeafWalk(_))
+            || (self.leaf.is_some()
+                && matches!(self.motion, Motion::Jump(jump) if !jump.airborne(now)))
+        {
+            self.motion = Motion::Resting;
+        }
+        if let Some(leaf) = &mut self.leaf {
+            leaf.refresh_site(&self.desktop, size, now);
+            leaf.retry(now);
+        }
+    }
+
+    /// Переносит контакт и активные маршруты на новый снимок рабочего стола.
+    pub(super) fn set_desktop(&mut self, mut desktop: Desktop, now: Duration) {
+        desktop.set_headroom(self.size.scale(PAWS_Y));
+        let last_field = self.game.as_ref().map(|_| self.playfield(self.feet));
+        let last_feet = self.feet;
+        let target_moved = self
+            .leaf
+            .as_mut()
+            .is_some_and(|leaf| leaf.refresh_site(&desktop, self.size, now));
+        if self.support.is_none() && self.game.is_some() {
+            let (feet, floor) = desktop.ground(self.feet);
+            if feet != self.feet || floor != self.feet.y || desktop.floor_y(feet) != floor {
+                self.game = None;
+            }
+        }
+        if self.visible
+            && !matches!(self.press, Some(Press::Dragging(_) | Press::Pending { .. }))
+            // После отрыва исходное окно уже не сдвигает траекторию.
+            && !matches!(self.motion, Motion::Jump(jump) if jump.airborne(now))
+            && let Some(support) = self.support.take()
+        {
+            if let Some(translated) = desktop.translated_support(support.id, support.offset_x()) {
+                if let Motion::Jump(jump) = self.motion {
+                    let plan = (!target_moved)
+                        .then(|| jump.replan(&desktop, translated, self.size, now))
+                        .flatten();
+                    self.motion = plan.map_or(Motion::Resting, Motion::Jump);
+                } else if translated.position != self.feet
+                    && self.game.is_none()
+                    && self.leaf.is_none()
+                    && !matches!(
+                        self.motion,
+                        Motion::Sleeping(_) | Motion::Stroking(_) | Motion::Walk(_)
+                    )
+                    && !matches!(self.motion, Motion::Feeding(care) if care.pose(now).is_some())
+                    && !matches!(self.motion, Motion::Reaction(reaction)
+                        | Motion::Landing { animation: reaction, .. } if reaction.frame_at(now).is_some())
+                {
+                    let moved_left = translated.position.x < self.feet.x;
+                    self.motion =
+                        Motion::Riding(Animation::new(now, animation::WINDOW_RIDE), moved_left);
+                }
+                self.feet = translated.position;
+                self.support = Some(translated);
+            } else {
+                self.game = None;
+                self.affection.interrupt(true);
+                self.motion = Motion::Falling(
+                    Fall::new(self.feet.y, now),
+                    Some(Animation::new(now, animation::SUPPORT_SURPRISE)),
+                );
+            }
+        } else if self.support.is_none()
+            && let Motion::Jump(jump) = self.motion
+            && !jump.airborne(now)
+        {
+            let plan = (!target_moved
+                && desktop.floor_y(self.feet) == self.feet.y
+                && desktop.ground(self.feet).0 == self.feet)
+                .then(|| jump.replan_from(&desktop, self.feet, None, self.size))
+                .flatten();
+            self.motion = plan.map_or(Motion::Resting, Motion::Jump);
+        }
+        self.desktop = desktop;
+        if let Some(old) = last_field
+            && let Some(game) = self.game.take()
+        {
+            let field = self.playfield(self.feet);
+            self.game = game.relocated(old, field);
+        }
+        if let Motion::LeafWalk(walk) = self.motion
+            && (target_moved
+                || last_feet != self.feet
+                || !walk.can_continue(
+                    &self.desktop,
+                    LeafSite {
+                        position: self.feet,
+                        support: self.support,
+                    },
+                ))
+        {
+            self.motion = Motion::Resting;
+        }
+        if let Some(leaf) = &mut self.leaf
+            && (leaf.site().position != self.feet
+                || leaf.site().support.map(|support| support.id)
+                    != self.support.map(|support| support.id))
+        {
+            leaf.retry(now);
+        }
+    }
+
+    /// Продвигает траекторию до первой доступной опоры.
+    pub(super) fn apply_gravity(&mut self, now: Duration) {
+        if !self.visible
+            || self
+                .press
+                .as_ref()
+                .is_some_and(|press| !matches!(press, Press::Leaf { .. }))
+        {
+            return;
+        }
+
+        if let Motion::Jump(mut jump) = self.motion {
+            let airborne = jump.airborne(now);
+            if airborne {
+                self.support = None;
+            }
+            if let Some((contact, fall)) = jump.advance(&self.desktop, now) {
+                self.feet = contact;
+                self.support = self.desktop.support_at(contact);
+                self.land(fall, contact.y, false);
+                return;
+            }
+            self.feet = jump.feet(now);
+            let on_display = if airborne {
+                self.desktop.contains_flight_feet(self.feet)
+            } else {
+                self.support = self.desktop.support_at(self.feet);
+                self.desktop.ground(self.feet).0 == self.feet
+            };
+            if on_display {
+                self.motion = Motion::Jump(jump);
+                return;
+            }
+            self.motion = Motion::Resting;
+        }
+
+        let (feet, mut landing_y) = self.desktop.ground(self.feet);
+        if let Motion::Falling(fall, Some(_)) = self.motion
+            && feet.y == fall.origin_y()
+            && feet.y == landing_y
+            && self.desktop.support_at(feet).is_some()
+        {
+            // Выпавшая опора не переходит к другому окну на той же высоте.
+            landing_y = self.desktop.ground(Point::new(feet.x, feet.y + 1)).1;
+        }
+        if feet != self.feet {
+            self.feet = feet;
+            self.motion = Motion::Resting;
+        }
+        if self.feet.y == landing_y {
+            if let Motion::Falling(fall, _) = self.motion {
+                self.land(fall, landing_y, true);
+            }
+            self.support = self.desktop.support_at(self.feet);
+            return;
+        }
+
+        let Motion::Falling(fall, _) = self.motion else {
+            self.support = None;
+            self.game = None;
+            let (_, lift, _, _) = self.presentation(now);
+            self.feet.y -= self.size.scale(lift);
+            let (feet, _) = self.desktop.ground(self.feet);
+            self.feet = feet;
+            self.affection.interrupt(true);
+            self.motion = Motion::Falling(Fall::new(self.feet.y, now), None);
+            return;
+        };
+        // Ограничиваем весь пройденный отрезок первой опорой даже при редких тиках.
+        self.feet.y = fall.y_at(now).min(landing_y);
+        if self.feet.y == landing_y {
+            self.land(fall, landing_y, true);
+            self.support = self.desktop.support_at(self.feet);
+        }
+    }
+
+    fn land(&mut self, fall: Fall, y: i32, walk_after: bool) {
+        let (contact, speed) = fall.impact_at(y);
+        let frames = if speed >= HARD_IMPACT_SPEED {
+            LAND_HARD
+        } else {
+            LAND_SOFT
+        };
+        let landing = Animation::new(contact, frames);
+        self.affection.after(landing.ends_at());
+        self.motion = Motion::Landing {
+            animation: landing,
+            walk_after,
+        };
+    }
+
+    /// Возвращает доступный переход для команды прыжка между окнами.
+    pub(super) fn navigation_command(&self, command: PetCommand, now: Duration) -> Option<Motion> {
+        if !matches!(command, PetCommand::WindowJump)
+            || !self.visible
+            || self.press.is_some()
+            || matches!(self.motion, Motion::Falling(..) | Motion::Jump(_))
+        {
+            return None;
+        }
+        Jump::new(&self.desktop, self.support?, self.size, now).map(Motion::Jump)
+    }
+
+    /// Продвигает прогулку или начинает её по окончании реакции на посадку.
+    pub(super) fn advance_window_activity(&mut self, now: Duration) {
+        if let Motion::Landing {
+            animation,
+            walk_after,
+        } = self.motion
+            && animation.ends_at() <= now
+            && !self.restore_stretch
+        {
+            let start = animation.ends_at();
+            self.motion = Motion::Resting;
+            if walk_after
+                && self.leaf.is_none()
+                && start >= self.walk_allowed_at
+                && let Some(support) = self.support
+                && let Some(walk) = Walk::new(support, self.size, start)
+            {
+                // Ограничиваем частоту прогулок, не планируя пробуждение в покое.
+                self.walk_allowed_at = start.saturating_add(Duration::from_secs(12));
+                self.motion = Motion::Walk(walk);
+            }
+        }
+        if let Motion::Walk(walk) = self.motion {
+            let phase = self
+                .support
+                .and_then(|support| walk.step(support, self.size, now));
+            if let Some((feet, pose)) = phase {
+                self.feet = feet;
+                self.support = self.desktop.support_at(feet);
+                if pose.is_some() {
+                    return;
+                }
+            }
+            self.motion = Motion::Resting;
+        }
+    }
+}
