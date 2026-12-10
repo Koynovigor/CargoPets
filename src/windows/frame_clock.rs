@@ -18,7 +18,7 @@ use windows_sys::Win32::{
 
 use crate::text::resource;
 
-use super::last_error;
+use super::{diagnostics::watchdog, last_error};
 
 // Относительный срок около 8,33 мс в 100-наносекундных интервалах Win32.
 const FRAME_DELAY: i64 = -83_333;
@@ -108,7 +108,7 @@ impl FrameClock {
                 INFINITE
             };
             // SAFETY: При count == 1 дескриптор открыт, а при count == 0 Windows ждёт только очередь.
-            match unsafe {
+            match watchdog::while_waiting(|| unsafe {
                 MsgWaitForMultipleObjectsEx(
                     count,
                     &handle,
@@ -116,7 +116,7 @@ impl FrameClock {
                     QS_ALLINPUT,
                     MWMO_INPUTAVAILABLE,
                 )
-            } {
+            }) {
                 WAIT_TIMEOUT => continue,
                 status if status == WAIT_OBJECT_0 + count => {
                     // При готовом сообщении Windows может вернуть очередь раньше готового таймера.

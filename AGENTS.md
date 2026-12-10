@@ -44,6 +44,8 @@ These instructions apply throughout CargoPets.
   Keep the design tokens and their documented roles in sync and verify mouse and keyboard behavior on Windows.
 - Open the main settings window and show the pet on application launch.
   Keep the pet running when the main window closes, and keep the pet menu Settings page limited to size, hide, and restart.
+- Use visible taskbar tops as desktop supports under the same geometry rules as window tops.
+  The jump command uses an in-place jump when no destination is reachable and waits for landing when issued midair.
 
 ## Implementation and tests
 
@@ -85,6 +87,10 @@ These instructions apply throughout CargoPets.
   For changes to input, rendering, or scheduling, check idle CPU time and working-set memory in a representative Windows run and record the conditions in [PLAN.md](PLAN.md).
 - Keep animation phases, frame requirements, anchors, and contact landmarks in the [animation catalog](assets/animation-catalog.json).
   Check updated PNGs and review their clips at display scale using the [asset guide](docs/animation-assets.md).
+- Record serious application and platform failures, panics, native exceptions, and detected GUI stalls in the [local diagnostic journal](src/windows/diagnostics/README.md).
+  Keep the current and previous logs beside the executable, each at most 128 KiB.
+  Store safe operation identifiers and numeric error details without raw messages, input data, personal paths, or routine activity.
+  Treat logging as best effort, keep the stall detector parked during ordinary waits, and test fault records, rotation, and repeat suppression.
 
 ## Windows installation
 

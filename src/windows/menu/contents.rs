@@ -223,15 +223,11 @@ impl PageSizes {
                 &activity_labels,
                 0,
             );
-            let status_height = [
-                resource!(JUMP_UNAVAILABLE),
-                resource!(PLANE_UNAVAILABLE),
-                resource!(LEAF_UNAVAILABLE),
-            ]
-            .into_iter()
-            .map(|text| measure.wrapped_height(labels, text, activities.status_width()))
-            .max()
-            .unwrap_or(0)
+            let status_height = [resource!(PLANE_UNAVAILABLE), resource!(LEAF_UNAVAILABLE)]
+                .into_iter()
+                .map(|text| measure.wrapped_height(labels, text, activities.status_width()))
+                .max()
+                .unwrap_or(0)
                 + 2 * GAP;
             Ok(Self {
                 activities,

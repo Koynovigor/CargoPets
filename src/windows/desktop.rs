@@ -292,30 +292,23 @@ fn window_frame(hwnd: HWND, exclude_process: u32) -> Option<WindowFrame> {
     if thread == 0 || process == exclude_process {
         return None;
     }
-    // SAFETY: HWND получен при перечислении, запрос стиля принимает этот дескриптор.
-    let style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
-    let click_through_layer = WS_EX_LAYERED | WS_EX_TRANSPARENT;
-    if style & click_through_layer == click_through_layer {
-        return None;
-    }
     let mut class = [0u16; 256];
     // SAFETY: Буфер вмещает указанное число кодовых единиц UTF-16.
     let len = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) } as usize;
-    if len == 0
-        || [
-            "Progman",
-            "WorkerW",
-            "Shell_TrayWnd",
-            "Shell_SecondaryTrayWnd",
-        ]
-        .iter()
-        .any(|name| class[..len].iter().copied().eq(name.encode_utf16()))
-    {
+    let has_class = |name: &str| class[..len].iter().copied().eq(name.encode_utf16());
+    if len == 0 || has_class("Progman") || has_class("WorkerW") {
         return None;
     }
 
+    let taskbar = has_class("Shell_TrayWnd") || has_class("Shell_SecondaryTrayWnd");
+    // SAFETY: HWND получен при перечислении, запрос стиля принимает этот дескриптор.
+    let style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+    let click_through_layer = WS_EX_LAYERED | WS_EX_TRANSPARENT;
+    if !taskbar && style & click_through_layer == click_through_layer {
+        return None;
+    }
     let tool = style & WS_EX_TOOLWINDOW != 0;
-    let menu = class[..len].iter().copied().eq("#32768".encode_utf16());
+    let menu = has_class("#32768");
     let mut cloaked = 0u32;
     let mut frame = RECT::default();
     // SAFETY: Тип и размер каждого буфера соответствуют запрашиваемому атрибуту DWM.
@@ -330,12 +323,13 @@ fn window_frame(hwnd: HWND, exclude_process: u32) -> Option<WindowFrame> {
         {
             return None;
         }
-        if DwmGetWindowAttribute(
-            hwnd,
-            DWMWA_EXTENDED_FRAME_BOUNDS as u32,
-            (&raw mut frame).cast(),
-            size_of::<RECT>() as u32,
-        ) < 0
+        if (taskbar
+            || DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+                (&raw mut frame).cast(),
+                size_of::<RECT>() as u32,
+            ) < 0)
             && GetWindowRect(hwnd, &mut frame) == 0
         {
             return None;
@@ -343,7 +337,7 @@ fn window_frame(hwnd: HWND, exclude_process: u32) -> Option<WindowFrame> {
     }
     (frame.left < frame.right && frame.top < frame.bottom).then(|| WindowFrame {
         bounds: frame,
-        support: (!tool && !menu)
+        support: (taskbar || (!tool && !menu))
             .then(|| WINDOW_IDS.with_borrow_mut(|ids| ids.observe(hwnd, process, thread))),
     })
 }
@@ -410,10 +404,14 @@ mod tests {
     };
 
     use windows_sys::{
-        Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, MSG, PM_REMOVE, PeekMessageW, SW_HIDE,
-            SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongW,
-            SetWindowPos, ShowWindow, WS_EX_NOACTIVATE, WS_POPUP,
+        Win32::{
+            System::LibraryLoader::GetModuleHandleW,
+            UI::WindowsAndMessaging::{
+                CreateWindowExW, DefWindowProcW, DestroyWindow, MSG, PM_REMOVE, PeekMessageW,
+                RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE,
+                SWP_NOZORDER, SetWindowLongW, SetWindowPos, ShowWindow, UnregisterClassW,
+                WNDCLASSW, WS_EX_NOACTIVATE, WS_POPUP,
+            },
         },
         w,
     };
@@ -584,6 +582,52 @@ mod tests {
             Vec::new(),
             exposed_tops(&frames),
         )
+    }
+
+    #[test]
+    fn primary_and_secondary_taskbar_windows_offer_visible_support_at_the_work_boundary() {
+        for class_name in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
+            // SAFETY: Тест регистрирует локальный класс и создаёт собственное окно вне видимого экрана.
+            unsafe {
+                let instance = GetModuleHandleW(null());
+                let class = WNDCLASSW {
+                    lpfnWndProc: Some(DefWindowProcW),
+                    hInstance: instance,
+                    lpszClassName: class_name,
+                    ..WNDCLASSW::default()
+                };
+                assert_ne!(RegisterClassW(&class), 0);
+                let taskbar = TestWindow(CreateWindowExW(
+                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    class_name,
+                    w!(""),
+                    WS_POPUP,
+                    -8000,
+                    800,
+                    600,
+                    30,
+                    null_mut(),
+                    null_mut(),
+                    instance,
+                    null(),
+                ));
+                assert!(!taskbar.0.is_null());
+                ShowWindow(taskbar.0, SW_SHOWNOACTIVATE);
+                assert!(
+                    native_window_layout(&taskbar)
+                        .support_at(Point::new(-7800, 800))
+                        .is_some()
+                );
+                ShowWindow(taskbar.0, SW_HIDE);
+                assert!(
+                    native_window_layout(&taskbar)
+                        .support_at(Point::new(-7800, 800))
+                        .is_none()
+                );
+                drop(taskbar);
+                assert_ne!(UnregisterClassW(class_name, instance), 0);
+            }
+        }
     }
 
     #[test]

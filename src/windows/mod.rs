@@ -3,6 +3,7 @@ mod art;
 mod autostart;
 mod brand;
 mod desktop;
+mod diagnostics;
 mod frame_clock;
 mod menu;
 mod pointer;
@@ -21,23 +22,22 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW, WM_
 use crate::text::{resource, wide};
 
 pub(super) use app::{Exit, run};
+pub(super) use diagnostics::init as init_diagnostics;
 
 const TITLE: windows_sys::core::PCWSTR = resource!(wide APP_NAME);
 const CANCEL_PRESS: u32 = WM_APP;
 
-/// Показывает ошибку в диалоге Windows, доступном при запуске без консоли.
-pub(super) fn show_error(error: &io::Error) {
+/// Записывает серьёзную ошибку и показывает доступный без консоли диалог.
+pub(super) fn show_error(context: &'static str, error: &io::Error) {
+    diagnostics::failure(context, error);
     let message = wide(&format!(resource!(ERROR_DIALOG), error = error));
     // SAFETY: Обе строки действительны до завершения вызова и завершены нулём.
-    unsafe { MessageBoxW(null_mut(), message.as_ptr(), TITLE, MB_ICONERROR) };
+    diagnostics::watchdog::while_waiting(|| unsafe {
+        MessageBoxW(null_mut(), message.as_ptr(), TITLE, MB_ICONERROR)
+    });
     desktop::invalidate();
 }
 
-fn last_error(operation: &str) -> io::Error {
-    let error = io::Error::last_os_error();
-    io::Error::other(format!(
-        resource!(ERROR_OPERATION),
-        operation = operation,
-        error = error
-    ))
+fn last_error(operation: &'static str) -> io::Error {
+    diagnostics::Win32Failure::last(operation)
 }

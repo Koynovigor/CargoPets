@@ -265,7 +265,7 @@ fn an_early_contact_replaces_the_airborne_frame() {
 }
 
 #[test]
-fn a_narrow_target_or_a_gap_between_displays_leaves_the_jump_unavailable() {
+fn a_narrow_target_or_a_gap_between_displays_makes_the_pet_jump_in_place() {
     let desktop = Desktop::new(
         Monitor::new(Point::new(0, 0), Point::new(300, 900), 850),
         vec![Monitor::new(Point::new(700, 0), Point::new(1200, 900), 850)],
@@ -277,12 +277,68 @@ fn a_narrow_target_or_a_gap_between_displays_leaves_the_jump_unavailable() {
     );
     let origin = Point::new(132, 244);
     let mut pet = Pet::new(origin, Point::new(4, 4), Size::NORMAL, desktop);
-    assert!(!pet.can_navigate(PetCommand::WindowJump, at(0)));
     pet.update(Action::Command(PetCommand::WindowJump), at(0));
-    pet.update(Action::Tick, at(300));
-    let resting = pet.view(at(300));
+    let lifted = (20..400).step_by(20).any(|time| {
+        pet.update(Action::Tick, at(time));
+        let frame = pet.view(at(time)).frame;
+        assert_eq!(frame.origin.x, origin.x);
+        frame.origin.y < origin.y
+    });
+    assert!(lifted);
+    pet.update(Action::Tick, at(2000));
+    let resting = pet.view(at(2000));
     assert_eq!(resting.frame.origin, origin);
     assert!(!resting.needs_timer);
+}
+
+#[test]
+fn a_taskbar_at_the_work_area_boundary_is_both_a_takeoff_and_landing_surface() {
+    for (starting_feet, landing_height) in
+        [(Point::new(520, 800), 530), (Point::new(520, 530), 800)]
+    {
+        let desktop = Desktop::new(
+            Monitor::new(Point::new(0, 0), Point::new(1200, 850), 800),
+            Vec::new(),
+            vec![top(1, 0, 1200, 800), top(2, 400, 620, 530)],
+        );
+        let mut pet = Pet::new(
+            Point::new(starting_feet.x - 68, starting_feet.y - 156),
+            Point::new(4, 4),
+            Size::NORMAL,
+            desktop,
+        );
+        pet.update(Action::Command(PetCommand::WindowJump), at(0));
+        for time in (20..=2500).step_by(20) {
+            pet.update(Action::Tick, at(time));
+        }
+        assert_eq!(
+            pet.view(at(2500)).frame.origin.y + 156,
+            landing_height,
+            "jump starting at {starting_feet:?}"
+        );
+    }
+}
+
+#[test]
+fn a_command_issued_during_a_fall_jumps_after_landing() {
+    let taskbar = top(1, -500, 1200, 900);
+    let mut pet = Pet::new(
+        Point::new(200, 544),
+        Point::new(4, 4),
+        Size::NORMAL,
+        desktop(vec![taskbar]),
+    );
+    pet.update(Action::Command(PetCommand::WindowJump), at(0));
+    let mut landed = false;
+    let jumped = (20..2500).step_by(20).any(|time| {
+        pet.update(Action::Tick, at(time));
+        let y = pet.view(at(time)).frame.origin.y + 156;
+        if y == 900 {
+            landed = true;
+        }
+        landed && y < 900
+    });
+    assert!(jumped);
 }
 
 #[test]
@@ -318,14 +374,16 @@ fn moving_the_perch_too_close_to_the_screen_top_makes_the_pet_drop() {
 
 #[test]
 fn a_window_jump_requires_enough_headroom_at_the_destination() {
-    for (destination_y, reachable) in [(155, false), (156, true)] {
-        let pet = Pet::new(
+    for (destination_y, landing_y) in [(155, 330), (156, 156)] {
+        let mut pet = Pet::new(
             Point::new(105, 174),
             Point::new(4, 4),
             Size::NORMAL,
             desktop(vec![top(1, 100, 250, 330), top(2, 300, 480, destination_y)]),
         );
-        assert_eq!(pet.can_navigate(PetCommand::WindowJump, at(0)), reachable);
+        pet.update(Action::Command(PetCommand::WindowJump), at(0));
+        pet.update(Action::Tick, at(2000));
+        assert_eq!(pet.view(at(2000)).frame.origin.y + 156, landing_y);
     }
 }
 

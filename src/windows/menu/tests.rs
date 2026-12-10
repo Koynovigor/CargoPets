@@ -632,7 +632,7 @@ fn an_action_status_expands_the_panel_and_clearing_it_recovers_the_space() {
     };
     let compact = client_height();
     panel
-        .set_activity_status(resource!(JUMP_UNAVAILABLE))
+        .set_activity_status(resource!(LEAF_UNAVAILABLE))
         .unwrap();
     assert!(
         client_height() > compact,

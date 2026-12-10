@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use crate::pet::{
-    Desktop, PAWS_Y, PetCommand, Point, Size,
-    animation::{self, Animation, LAND_HARD, LAND_SOFT},
+    Desktop, PAWS_Y, Point, Size,
+    animation::{self, Animation, CLICK_JUMP, LAND_HARD, LAND_SOFT},
     physics::Fall,
     traversal::{Jump, LeafSite, Walk},
 };
@@ -217,16 +217,25 @@ impl Pet {
         };
     }
 
-    /// Возвращает доступный переход для команды прыжка между окнами.
-    pub(super) fn navigation_command(&self, command: PetCommand, now: Duration) -> Option<Motion> {
-        if !matches!(command, PetCommand::WindowJump)
-            || !self.visible
+    /// Выполняет запрошенный прыжок с текущей опоры или прыгает на месте.
+    pub(super) fn start_requested_jump(&mut self, now: Duration) {
+        if !self.jump_pending
             || self.press.is_some()
             || matches!(self.motion, Motion::Falling(..) | Motion::Jump(_))
         {
-            return None;
+            return;
         }
-        Jump::new(&self.desktop, self.support?, self.size, now).map(Motion::Jump)
+        self.jump_pending = false;
+        self.stroke = None;
+        self.affection.interrupt(true);
+        self.game = None;
+        self.leaf = None;
+        self.restore_stretch = false;
+        self.motion = Jump::new(&self.desktop, self.feet, self.support, self.size, now)
+            .map_or_else(
+                || Motion::Reaction(Animation::new(now, CLICK_JUMP)),
+                Motion::Jump,
+            );
     }
 
     /// Продвигает прогулку или начинает её по окончании реакции на посадку.

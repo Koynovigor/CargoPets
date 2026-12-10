@@ -20,7 +20,7 @@ use windows_sys::{
 
 use crate::text::resource;
 
-use super::last_error;
+use super::{diagnostics::Win32Failure, last_error};
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const ENTRY: PCWSTR = w!("CargoPets");
@@ -125,13 +125,8 @@ fn command(path: impl AsRef<OsStr>) -> Vec<u16> {
         .collect()
 }
 
-fn registry_error(operation: &str, status: u32) -> io::Error {
-    let error = io::Error::from_raw_os_error(status as i32);
-    io::Error::other(format!(
-        resource!(ERROR_OPERATION),
-        operation = operation,
-        error = error
-    ))
+fn registry_error(operation: &'static str, status: u32) -> io::Error {
+    Win32Failure::with_error(operation, io::Error::from_raw_os_error(status as i32))
 }
 
 #[cfg(test)]

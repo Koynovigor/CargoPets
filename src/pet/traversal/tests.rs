@@ -221,8 +221,14 @@ fn a_wide_ledge_is_walked_before_a_jump_within_the_edge_gap() {
     for (left, landing_x) in [(310, 342), (780, 812)] {
         let desktop = layout(vec![window(1, -500, 300, 500), window(2, left, 1000, 500)]);
         let support = desktop.support_at(start).unwrap();
-        let mut jump = Jump::new(&desktop, support, Size::NORMAL, Duration::ZERO)
-            .expect("the exposed edges are within 480 pixels");
+        let mut jump = Jump::new(
+            &desktop,
+            support.position,
+            Some(support),
+            Size::NORMAL,
+            Duration::ZERO,
+        )
+        .expect("the exposed edges are within 480 pixels");
         assert_eq!(jump.feet(Duration::ZERO), start);
         let middle = jump.feet(Duration::from_secs(1));
         assert!((-199..267).contains(&middle.x));
@@ -245,7 +251,14 @@ fn a_diagonal_gap_is_measured_between_edges() {
         ]);
         let support = desktop.support_at(start).unwrap();
         assert_eq!(
-            Jump::new(&desktop, support, Size::NORMAL, Duration::ZERO).is_some(),
+            Jump::new(
+                &desktop,
+                support.position,
+                Some(support),
+                Size::NORMAL,
+                Duration::ZERO
+            )
+            .is_some(),
             expected
         );
     }
@@ -256,8 +269,14 @@ fn a_jump_reaches_an_exposed_destination_across_a_wide_horizontal_gap() {
     let desktop = layout(vec![window(1, 100, 240, 550), window(2, 628, 800, 550)]);
     let feet = Point::new(200, 550);
     let support = desktop.support_at(feet).unwrap();
-    let mut jump = Jump::new(&desktop, support, Size::NORMAL, Duration::ZERO)
-        .expect("an open destination 460 pixels away");
+    let mut jump = Jump::new(
+        &desktop,
+        support.position,
+        Some(support),
+        Size::NORMAL,
+        Duration::ZERO,
+    )
+    .expect("an open destination 460 pixels away");
     let contact = jump.advance(&desktop, Duration::from_secs(2)).unwrap().0;
     assert_eq!(contact, Point::new(660, 550));
 }
@@ -271,8 +290,14 @@ fn a_jump_reaches_upper_and_lower_windows_at_the_vertical_limit() {
             window(2, 180, 520, target_y),
         ]);
         let support = desktop.support_at(start).unwrap();
-        let mut jump = Jump::new(&desktop, support, Size::NORMAL, Duration::ZERO)
-            .expect("a reachable upper or lower window");
+        let mut jump = Jump::new(
+            &desktop,
+            support.position,
+            Some(support),
+            Size::NORMAL,
+            Duration::ZERO,
+        )
+        .expect("a reachable upper or lower window");
         let contact = jump.advance(&desktop, Duration::from_secs(2)).unwrap().0;
         assert_eq!(contact.y, target_y);
         assert!((212..488).contains(&contact.x));
@@ -285,7 +310,16 @@ fn a_window_outside_the_scaled_limits_is_unavailable() {
     for (x, y) in [(721, 550), (180, 69), (180, 1000)] {
         let desktop = layout(vec![window(1, 100, 240, 550), window(2, x, x + 120, y)]);
         let support = desktop.support_at(feet).unwrap();
-        assert!(Jump::new(&desktop, support, Size::NORMAL, Duration::ZERO).is_none());
+        assert!(
+            Jump::new(
+                &desktop,
+                support.position,
+                Some(support),
+                Size::NORMAL,
+                Duration::ZERO
+            )
+            .is_none()
+        );
     }
 }
 
@@ -293,7 +327,14 @@ fn a_window_outside_the_scaled_limits_is_unavailable() {
 fn a_jump_moves_its_goal_past_the_projected_source_edge() {
     let desktop = layout(vec![window(1, 0, 250, 300), window(2, 250, 600, 400)]);
     let support = desktop.support_at(Point::new(100, 300)).unwrap();
-    let mut jump = Jump::new(&desktop, support, Size::NORMAL, Duration::ZERO).unwrap();
+    let mut jump = Jump::new(
+        &desktop,
+        support.position,
+        Some(support),
+        Size::NORMAL,
+        Duration::ZERO,
+    )
+    .unwrap();
     // На высоте исходной опоры пройдено около 81,5% пути. Для x=283
     // лапы ещё на x=249, а для x=284 они выходят на x=250.
     let contact = jump.advance(&desktop, Duration::from_secs(2)).unwrap().0;
@@ -316,7 +357,13 @@ fn an_adjoining_monitor_is_reachable_but_a_physical_gap_blocks_the_jump() {
             ],
         );
         let support = desktop.support_at(Point::new(450, 500)).unwrap();
-        let jump = Jump::new(&desktop, support, Size::NORMAL, Duration::ZERO);
+        let jump = Jump::new(
+            &desktop,
+            support.position,
+            Some(support),
+            Size::NORMAL,
+            Duration::ZERO,
+        );
         if gap == 0 {
             let contact = jump
                 .unwrap()
@@ -342,7 +389,14 @@ fn a_jump_can_descend_to_an_adjoining_lower_monitor() {
         vec![window(1, 100, 220, 360), window(2, 260, 440, 680)],
     );
     let support = desktop.support_at(Point::new(190, 360)).unwrap();
-    let mut jump = Jump::new(&desktop, support, Size::NORMAL, Duration::ZERO).unwrap();
+    let mut jump = Jump::new(
+        &desktop,
+        support.position,
+        Some(support),
+        Size::NORMAL,
+        Duration::ZERO,
+    )
+    .unwrap();
     let contact = jump.advance(&desktop, Duration::from_secs(2)).unwrap().0;
     assert_eq!(contact, Point::new(292, 680));
 }
@@ -351,7 +405,14 @@ fn a_jump_can_descend_to_an_adjoining_lower_monitor() {
 fn a_long_rising_jump_bounds_screen_steps_and_holds_its_airborne_pose() {
     let desktop = layout(vec![window(1, 100, 240, 550), window(2, 628, 800, 395)]);
     let support = desktop.support_at(Point::new(200, 550)).unwrap();
-    let mut jump = Jump::new(&desktop, support, Size::NORMAL, Duration::ZERO).unwrap();
+    let mut jump = Jump::new(
+        &desktop,
+        support.position,
+        Some(support),
+        Size::NORMAL,
+        Duration::ZERO,
+    )
+    .unwrap();
     let mut previous = 200;
     for milliseconds in (116..=580).step_by(16) {
         let point = jump.feet(Duration::from_millis(milliseconds));
@@ -367,7 +428,14 @@ fn a_long_rising_jump_bounds_screen_steps_and_holds_its_airborne_pose() {
 fn the_same_horizontal_limit_scales_across_negative_screen_coordinates() {
     let desktop = layout(vec![window(1, -480, -250, 550), window(2, 556, 790, 550)]);
     let support = desktop.support_at(Point::new(-300, 550)).unwrap();
-    let mut jump = Jump::new(&desktop, support, Size::from_percent(200), Duration::ZERO).unwrap();
+    let mut jump = Jump::new(
+        &desktop,
+        support.position,
+        Some(support),
+        Size::from_percent(200),
+        Duration::ZERO,
+    )
+    .unwrap();
     let contact = jump.advance(&desktop, Duration::from_secs(2)).unwrap().0;
     assert_eq!(contact, Point::new(620, 550));
 }

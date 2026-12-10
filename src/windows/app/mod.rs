@@ -20,7 +20,7 @@ use windows_sys::Win32::{
 };
 
 use crate::{
-    pet::{Action, Frame, Pet, PetCommand, Point, ReactionInterval, Size},
+    pet::{Action, Desktop, Frame, Pet, PetCommand, Point, ReactionInterval, Size},
     text::resource,
 };
 
@@ -30,6 +30,7 @@ use super::{
     autostart,
     brand::IconVariant,
     desktop,
+    diagnostics::{self, watchdog},
     frame_clock::FrameClock,
     last_error,
     menu::{ActivityCommand, Content, Event, Panel},
@@ -59,6 +60,10 @@ pub(crate) fn run() -> io::Result<Exit> {
         open_running_app();
         return Ok(Exit::Close);
     };
+    let _watchdog = watchdog::Watchdog::start()
+        .inspect_err(|error| diagnostics::failure("watchdog.start", error))
+        .ok();
+    watchdog::working("application.start");
     // SAFETY: Контекст DPI устанавливается для текущего потока до создания окна.
     if unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }.is_null()
     {
@@ -107,7 +112,10 @@ pub(crate) fn run() -> io::Result<Exit> {
     let mut bubble = None;
     let mut menu_open = false;
     let mut updater = update::Updater::default();
-    let mut startup_check = updater.activate(hwnd).is_ok();
+    let mut startup_check = updater
+        .activate(hwnd)
+        .inspect_err(|error| diagnostics::failure("update.startup-worker", error))
+        .is_ok();
     let mut announce_update = false;
     let mut app = Some(Panel::open_main(
         hwnd,
@@ -117,9 +125,12 @@ pub(crate) fn run() -> io::Result<Exit> {
     )?);
 
     loop {
+        watchdog::working("application.event");
         if announce_update && visible && panel.is_none() {
             announce_update = false;
-            panel = Panel::open_update_notice(hwnd, shown, icon_variant).ok();
+            panel = Panel::open_update_notice(hwnd, shown, icon_variant)
+                .inspect_err(|error| diagnostics::failure("update.notice", error))
+                .ok();
         }
         if menu_open != panel.is_some() {
             menu_open = panel.is_some();
@@ -160,20 +171,20 @@ pub(crate) fn run() -> io::Result<Exit> {
                         }
                         reaction_interval = next;
                         if let Err(error) = preferences::save_reaction_interval(next) {
-                            show_error(&error);
+                            show_error("settings.reaction-interval", &error);
                         }
                         Action::SetReactionInterval(next)
                     }
                     Event::ToggleIcon => {
                         let next = icon_variant.other();
                         if let Err(error) = tray.set_icon(next) {
-                            show_error(&error);
+                            show_error("tray.icon", &error);
                             continue;
                         }
                         icon_variant = next;
                         let updated = active.set_icon(next);
                         if let Err(error) = preferences::save_icon(next).and(updated) {
-                            show_error(&error);
+                            show_error("settings.icon", &error);
                         }
                         continue;
                     }
@@ -183,7 +194,7 @@ pub(crate) fn run() -> io::Result<Exit> {
                         if let Err(error) = changed.and_then(|()| {
                             sync_update_status(app.as_ref(), panel.as_ref(), updater.status())
                         }) {
-                            show_error(&error);
+                            show_error("update.command", &error);
                         }
                         continue;
                     }
@@ -195,7 +206,10 @@ pub(crate) fn run() -> io::Result<Exit> {
                         if visible && !tray.is_ready() {
                             tray.register();
                             if !tray.is_ready() {
-                                show_error(&io::Error::other(resource!(ERROR_TRAY_UNAVAILABLE)));
+                                show_error(
+                                    "tray.registration",
+                                    &io::Error::other(resource!(ERROR_TRAY_UNAVAILABLE)),
+                                );
                                 continue;
                             }
                         }
@@ -216,7 +230,7 @@ pub(crate) fn run() -> io::Result<Exit> {
                             Ok(!enabled)
                         }) {
                             Ok(enabled) => active.set_autostart(enabled),
-                            Err(error) => show_error(&error),
+                            Err(error) => show_error("settings.autostart", &error),
                         }
                         continue;
                     }
@@ -241,14 +255,14 @@ pub(crate) fn run() -> io::Result<Exit> {
                         let content = Content::QuickSettings { size: shown.size };
                         if let Err(error) = active.replace(content, icon_variant) {
                             panel = None;
-                            show_error(&error);
+                            show_error("menu.quick-settings", &error);
                         }
                         Action::Cancel
                     }
                     Event::OpenActivities => {
                         if let Err(error) = active.replace(Content::Activities, icon_variant) {
                             panel = None;
-                            show_error(&error);
+                            show_error("menu.activities", &error);
                         }
                         Action::Cancel
                     }
@@ -261,18 +275,8 @@ pub(crate) fn run() -> io::Result<Exit> {
                         Action::Command(PetCommand::Feed)
                     }
                     Event::Activity(ActivityCommand::WindowJump) => {
-                        let command = PetCommand::WindowJump;
-                        if !pet.can_navigate(command, epoch.elapsed()) {
-                            if let Err(error) =
-                                active.set_activity_status(resource!(JUMP_UNAVAILABLE))
-                            {
-                                show_error(&error);
-                            }
-                            Action::Cancel
-                        } else {
-                            panel = None;
-                            Action::Command(command)
-                        }
+                        panel = None;
+                        Action::Command(PetCommand::WindowJump)
                     }
                     Event::Activity(
                         command @ (ActivityCommand::PaperPlane | ActivityCommand::HiddenLeaf),
@@ -285,7 +289,7 @@ pub(crate) fn run() -> io::Result<Exit> {
                         };
                         if !pet.can_play(command, epoch.elapsed()) {
                             if let Err(error) = active.set_activity_status(unavailable) {
-                                show_error(&error);
+                                show_error("menu.activity-status", &error);
                             }
                             Action::Cancel
                         } else {
@@ -362,13 +366,13 @@ pub(crate) fn run() -> io::Result<Exit> {
                             {
                                 announce_update = true;
                             }
-                            Err(error) if !automatic => show_error(&error),
+                            Err(error) if !automatic => show_error("update.result", &error),
                             _ => {}
                         }
                         if let Err(error) =
                             sync_update_status(app.as_ref(), panel.as_ref(), updater.status())
                         {
-                            show_error(&error);
+                            show_error("update.button", &error);
                         }
                         continue;
                     }
@@ -395,7 +399,7 @@ pub(crate) fn run() -> io::Result<Exit> {
                         if !visible {
                             continue;
                         }
-                        let Ok(desktop) = desktop::snapshot() else {
+                        let Some(desktop) = refresh_desktop() else {
                             continue;
                         };
                         Action::SetDesktop(desktop)
@@ -458,13 +462,14 @@ pub(crate) fn run() -> io::Result<Exit> {
         }
         if !visible
             && matches!(action, Action::SetVisible(true))
-            && let Ok(desktop) = desktop::snapshot()
+            && let Some(desktop) = refresh_desktop()
         {
             pet.update(Action::SetDesktop(desktop), now);
         }
         let desktop_changed = matches!(action, Action::SetDesktop(_));
         pet.update(action, now);
         let view = pet.view(now);
+        watchdog::working("desktop.render");
         if view.visible && visible {
             update_frame(hwnd, &mut surface, shown, view.frame)?;
         } else if view.visible {
@@ -514,7 +519,7 @@ fn show_main(
     } else {
         match Panel::open_main(pet, frame, content, variant) {
             Ok(window) => *app = Some(window),
-            Err(error) => show_error(&error),
+            Err(error) => show_error("settings.window", &error),
         }
     }
 }
@@ -528,6 +533,13 @@ fn sync_update_status(
         window.set_update_status(status)?;
     }
     Ok(())
+}
+
+fn refresh_desktop() -> Option<Desktop> {
+    watchdog::working("desktop.snapshot");
+    desktop::snapshot()
+        .inspect_err(|error| diagnostics::failure("desktop.snapshot", error))
+        .ok()
 }
 
 fn update_due_usage(pet: &mut Pet, usage: &mut UsageInput, now: Duration) {
@@ -557,7 +569,9 @@ fn settings(
     Content::Settings {
         size,
         reaction_interval,
-        autostart: autostart::is_enabled().ok(),
+        autostart: autostart::is_enabled()
+            .inspect_err(|error| diagnostics::failure("settings.read-autostart", error))
+            .ok(),
         visible,
         update,
     }
@@ -567,7 +581,7 @@ fn open_pet_menu(panel: &mut Option<Panel>, owner: HWND, frame: Frame, variant: 
     *panel = None;
     match Panel::open_for_pet(owner, frame, variant) {
         Ok(opened) => *panel = Some(opened),
-        Err(error) => show_error(&error),
+        Err(error) => show_error("menu.pet", &error),
     }
 }
 
@@ -581,7 +595,7 @@ fn open_panel(
     *panel = None;
     match Panel::open(hwnd, cursor, content, variant) {
         Ok(opened) => *panel = Some(opened),
-        Err(error) => show_error(&error),
+        Err(error) => show_error("menu.tray", &error),
     }
 }
 
@@ -589,7 +603,7 @@ fn persist_size(size: Size, saved: &mut Size) {
     if size != *saved {
         match preferences::save_size(size) {
             Ok(()) => *saved = size,
-            Err(error) => show_error(&error),
+            Err(error) => show_error("settings.size", &error),
         }
     }
 }

@@ -183,7 +183,10 @@ impl Monitor {
     fn visible_top(self, ledge: Ledge, headroom: i32) -> Option<Range<i32>> {
         let left = self.top_left.x.max(ledge.left);
         let right = self.bottom_right.x.min(ledge.right);
-        (left < right && (self.top_left.y + headroom..self.floor_y).contains(&ledge.y))
+        (left < right
+            && ledge.y >= self.top_left.y + headroom
+            && ledge.y <= self.floor_y
+            && ledge.y < self.bottom_right.y)
             .then_some(left..right)
     }
 }

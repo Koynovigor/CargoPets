@@ -8,19 +8,24 @@ mod windows;
 
 fn main() -> std::process::ExitCode {
     #[cfg(windows)]
-    return match windows::run().and_then(|exit| match exit {
-        windows::Exit::Close => Ok(()),
-        windows::Exit::Restart => {
-            std::process::Command::new(std::env::current_exe()?).spawn()?;
-            Ok(())
+    {
+        windows::init_diagnostics();
+        let result = match windows::run() {
+            Ok(windows::Exit::Close) => Ok(()),
+            Ok(windows::Exit::Restart) => std::env::current_exe()
+                .and_then(|exe| std::process::Command::new(exe).spawn())
+                .map(|_| ())
+                .map_err(|error| ("application.restart", error)),
+            Err(error) => Err(("application.run", error)),
+        };
+        match result {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err((context, error)) => {
+                windows::show_error(context, &error);
+                std::process::ExitCode::FAILURE
+            }
         }
-    }) {
-        Ok(()) => std::process::ExitCode::SUCCESS,
-        Err(error) => {
-            windows::show_error(&error);
-            std::process::ExitCode::FAILURE
-        }
-    };
+    }
 
     #[cfg(not(windows))]
     {

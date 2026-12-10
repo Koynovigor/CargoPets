@@ -58,6 +58,7 @@ pub(crate) struct Pet {
     press: Option<Press>,
     stroke: Option<Stroke>,
     restore_stretch: bool,
+    jump_pending: bool,
     motion: Motion,
     game: Option<Game>,
     leaf: Option<LeafRun>,
@@ -95,6 +96,7 @@ impl Pet {
             press: None,
             stroke: None,
             restore_stretch: false,
+            jump_pending: false,
             motion: Motion::Resting,
             game: None,
             leaf: None,
@@ -159,6 +161,7 @@ impl Pet {
                 if !visible {
                     self.press = None;
                     self.stroke = None;
+                    self.jump_pending = false;
                     self.motion = Motion::Resting;
                     self.game = None;
                     self.leaf = None;
@@ -186,15 +189,7 @@ impl Pet {
                     _ => Motion::Sleeping(Animation::new(now, animation::SLEEP_ENTER)),
                 };
             }
-            Action::Command(command @ PetCommand::WindowJump) => {
-                if let Some(activity) = self.navigation_command(command, now) {
-                    self.stroke = None;
-                    self.affection.interrupt(true);
-                    self.game = None;
-                    self.leaf = None;
-                    self.motion = activity;
-                }
-            }
+            Action::Command(PetCommand::WindowJump) => self.jump_pending = self.visible,
             Action::Command(PetCommand::PaperPlane) => {
                 if let Some(game) = self.start_plane(now) {
                     self.stroke = None;
@@ -224,6 +219,7 @@ impl Pet {
         self.advance_game(now);
         self.apply_gravity(now);
         self.advance_window_activity(now);
+        self.start_requested_jump(now);
         self.advance_leaf(now);
         self.affection.advance(now);
         if self.restore_stretch {
@@ -235,11 +231,6 @@ impl Pet {
     /// Возвращает ближайший срок некадрового события от той же точки отсчёта.
     pub(crate) fn wake_at(&self) -> Option<Duration> {
         self.routine.wake_at(self.visible)
-    }
-
-    /// Проверяет доступность команды перемещения по открытому краю в текущем снимке.
-    pub(crate) fn can_navigate(&self, command: PetCommand, now: Duration) -> bool {
-        self.navigation_command(command, now).is_some()
     }
 
     /// Проверяет наличие места для полёта или достижимого места для листа.

@@ -28,7 +28,7 @@ use crate::pet::Point;
 
 use super::{
     brand::{Icon, IconVariant},
-    last_error,
+    diagnostics, last_error,
 };
 
 const ID: u32 = 1;
@@ -144,6 +144,12 @@ impl Tray {
                     self.registered = false;
                 }
             }
+        }
+        if !self.registered {
+            diagnostics::failure(
+                "tray.registration",
+                &io::Error::other(resource!(ERROR_TRAY_UNAVAILABLE)),
+            );
         }
     }
 

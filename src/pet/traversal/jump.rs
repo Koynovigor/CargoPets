@@ -32,13 +32,13 @@ impl Jump {
     /// Находит ближайшую цель, до которой траектория не пересекает другую опору.
     pub(in crate::pet) fn new(
         desktop: &Desktop,
-        support: WindowSupport,
+        feet: Point,
+        support: Option<WindowSupport>,
         size: Size,
         start: Duration,
     ) -> Option<Self> {
-        let feet = support.position;
         let target = desktop
-            .jump_destinations(feet, Some(support.id), Some(support), size)
+            .jump_destinations(feet, support.map(|source| source.id), support, size)
             .min_by_key(JumpTarget::score)?;
         Self::plan(feet, target, size, start, false)
     }
