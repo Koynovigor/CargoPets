@@ -45,9 +45,15 @@ impl Jump {
         Self::plan(feet, target, size, start, false)
     }
 
-    /// Возвращает выбранное окно и рассчитанную точку посадки до отрыва.
-    pub(in crate::pet) fn destination(self) -> WindowSupport {
-        self.goal
+    /// Начинает выбранный участок маршрута к угощению, сохраняя цель при пересчёте.
+    /// Возвращает `None`, если в клипе прыжка нет фазы отрыва.
+    pub(in crate::pet) fn for_food(
+        feet: Point,
+        target: JumpTarget,
+        size: Size,
+        start: Duration,
+    ) -> Option<Self> {
+        Self::plan(feet, target, size, start, true)
     }
 
     /// Пересчитывает путь до отрыва, сохраняя начатую фазу подготовки.
@@ -90,8 +96,7 @@ impl Jump {
         Self::plan(feet, target, size, start, self.keep_destination)
     }
 
-    /// Строит траекторию до заранее выбранной точки посадки.
-    pub(super) fn plan(
+    fn plan(
         feet: Point,
         target: JumpTarget,
         size: Size,

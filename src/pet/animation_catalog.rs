@@ -94,6 +94,16 @@ pub(crate) enum Pose {
     FoodSniffSniffA,
     /// Кадр `food_sniff/sniff_b`.
     FoodSniffSniffB,
+    /// Кадр `gift_open/delight`.
+    GiftOpenDelight,
+    /// Кадр `gift_open/pull`.
+    GiftOpenPull,
+    /// Кадр `gift_open/reach`.
+    GiftOpenReach,
+    /// Кадр `gift_open/unwrap`.
+    GiftOpenUnwrap,
+    /// Кадр `gift_open/watch`.
+    GiftOpenWatch,
     /// Кадр `heart_fx/fade`.
     HeartFxFade,
     /// Кадр `heart_fx/grow`.
@@ -192,10 +202,26 @@ pub(crate) enum Pose {
     SleepWakeRise,
     /// Кадр `sleep_wake/stand`.
     SleepWakeStand,
+    /// Кадр `snow_leap/catch`.
+    SnowLeapCatch,
+    /// Кадр `snow_leap/coil`.
+    SnowLeapCoil,
+    /// Кадр `snow_leap/float`.
+    SnowLeapFloat,
+    /// Кадр `snow_leap/land`.
+    SnowLeapLand,
+    /// Кадр `snow_leap/spring`.
+    SnowLeapSpring,
     /// Кадр `support_surprise/startle`.
     SupportSurpriseStartle,
     /// Кадр `support_surprise/tuck`.
     SupportSurpriseTuck,
+    /// Кадр `toast/cheer`.
+    ToastCheer,
+    /// Кадр `toast/left`.
+    ToastLeft,
+    /// Кадр `toast/right`.
+    ToastRight,
     /// Кадр `window_ride/balance`.
     WindowRideBalance,
     /// Кадр `window_ride/lean`.
@@ -299,6 +325,16 @@ pub(super) const FOOD_SNIFF: &[Cel] = &[
     cel(Pose::FoodSniffLower, 182, 0),
     cel(Pose::FoodSniffSniffA, 137, 0),
     cel(Pose::FoodSniffSniffB, 137, 0),
+];
+
+/// Кадры клипа `gift_open` в порядке воспроизведения.
+#[rustfmt::skip]
+pub(super) const GIFT_OPEN: &[Cel] = &[
+    cel(Pose::GiftOpenWatch, 810, 0),
+    cel(Pose::GiftOpenReach, 600, 0),
+    cel(Pose::GiftOpenPull, 840, 0),
+    cel(Pose::GiftOpenUnwrap, 540, 0),
+    cel(Pose::GiftOpenDelight, 810, 0),
 ];
 
 /// Привязка клипа `heart_fx` в исходном холсте тела.
@@ -416,11 +452,29 @@ pub(super) const SLEEP_WAKE: &[Cel] = &[
     cel(Pose::SleepWakeStand, 189, 0),
 ];
 
+/// Кадры клипа `snow_leap` в порядке воспроизведения.
+#[rustfmt::skip]
+pub(super) const SNOW_LEAP: &[Cel] = &[
+    cel(Pose::SnowLeapCoil, 170, 0),
+    cel(Pose::SnowLeapSpring, 150, 25),
+    cel(Pose::SnowLeapCatch, 220, 45),
+    cel(Pose::SnowLeapFloat, 160, 19),
+    cel(Pose::SnowLeapLand, 210, 0),
+];
+
 /// Кадры клипа `support_surprise` в порядке воспроизведения.
 #[rustfmt::skip]
 pub(super) const SUPPORT_SURPRISE: &[Cel] = &[
     cel(Pose::SupportSurpriseStartle, 124, 0),
     cel(Pose::SupportSurpriseTuck, 150, 0),
+];
+
+/// Кадры клипа `toast` в порядке воспроизведения.
+#[rustfmt::skip]
+pub(super) const TOAST: &[Cel] = &[
+    cel(Pose::ToastLeft, 430, 0),
+    cel(Pose::ToastCheer, 240, 0),
+    cel(Pose::ToastRight, 430, 0),
 ];
 
 /// Кадры клипа `window_ride` в порядке воспроизведения.
@@ -431,6 +485,36 @@ pub(super) const WINDOW_RIDE: &[Cel] = &[
     cel(Pose::WindowRideRecover, 156, 0),
 ];
 
+/// Длительность этапа `snow_entry_ms` в миллисекундах.
+pub(super) const SNOW_ENTRY_MS: u64 = 1250;
+
+/// Длительность этапа `snow_leg_ms` в миллисекундах.
+pub(super) const SNOW_LEG_MS: u64 = 3200;
+
+/// Длительность этапа `snow_catch_delay_ms` в миллисекундах.
+pub(super) const SNOW_CATCH_DELAY_MS: u64 = 73;
+
+/// Длительность этапа `snow_return_ms` в миллисекундах.
+pub(super) const SNOW_RETURN_MS: u64 = 2550;
+
+/// Длительность этапа `party_entry_ms` в миллисекундах.
+pub(super) const PARTY_ENTRY_MS: u64 = 3000;
+
+/// Длительность этапа `chime_ms` в миллисекундах.
+pub(super) const CHIME_MS: u64 = 1100;
+
+/// Длительность этапа `fireworks_ms` в миллисекундах.
+pub(super) const FIREWORKS_MS: u64 = 7400;
+
+/// Привязка опушки к контуру туловища до преобразования позы.
+pub(crate) const HAT: Point = Point::new(74, 69);
+
+/// Привязка сердца над колпаком.
+pub(super) const WINTER_HEART: Point = Point::new(71, 9);
+
+/// Привязка знака сна сбоку от колпака.
+pub(super) const WINTER_SLEEP: Point = Point::new(125, 44);
+
 /// Именованная точка логического холста.
 #[derive(Clone, Copy)]
 pub(super) enum LandmarkName {
@@ -438,10 +522,14 @@ pub(super) enum LandmarkName {
     Contact,
     /// Точка `first_bite`.
     FirstBite,
+    /// Точка `glass`.
+    Glass,
     /// Точка `head_top`.
     HeadTop,
     /// Точка `mouth`.
     Mouth,
+    /// Точка `ribbon`.
+    Ribbon,
     /// Точка `second_bite`.
     SecondBite,
 }
@@ -455,11 +543,16 @@ const LANDMARKS: &[(Pose, LandmarkName, Landmark)] = &[
     (Pose::FoodFoundBite, LandmarkName::Mouth, Landmark::new(Point::new(104, 138), Point::new(68, 156), 144)),
     (Pose::FoodFoundReach, LandmarkName::Mouth, Landmark::new(Point::new(101, 134), Point::new(68, 156), 144)),
     (Pose::FoodFxTreat, LandmarkName::Contact, Landmark::new(Point::new(16, 16), Point::new(16, 16), 32)),
+    (Pose::GiftOpenPull, LandmarkName::Ribbon, Landmark::new(Point::new(110, 128), Point::new(68, 156), 144)),
+    (Pose::GiftOpenReach, LandmarkName::Ribbon, Landmark::new(Point::new(138, 128), Point::new(68, 156), 144)),
     (Pose::HeartReactionRelax, LandmarkName::HeadTop, Landmark::new(Point::new(71, 41), Point::new(68, 156), 144)),
     (Pose::HeartReactionSmile, LandmarkName::HeadTop, Landmark::new(Point::new(71, 41), Point::new(68, 156), 144)),
     (Pose::MealFxBitten, LandmarkName::SecondBite, Landmark::new(Point::new(33, 23), Point::new(25, 25), 50)),
     (Pose::MealFxWhole, LandmarkName::FirstBite, Landmark::new(Point::new(17, 27), Point::new(25, 25), 50)),
     (Pose::MealFxWhole, LandmarkName::SecondBite, Landmark::new(Point::new(33, 23), Point::new(25, 25), 50)),
+    (Pose::SnowLeapCatch, LandmarkName::Mouth, Landmark::new(Point::new(84, 121), Point::new(68, 156), 144)),
+    (Pose::ToastCheer, LandmarkName::Glass, Landmark::new(Point::new(124, 101), Point::new(68, 156), 144)),
+    (Pose::ToastLeft, LandmarkName::Glass, Landmark::new(Point::new(121, 123), Point::new(68, 156), 144)),
 ];
 
 impl Pose {

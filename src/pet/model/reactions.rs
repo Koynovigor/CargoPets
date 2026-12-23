@@ -10,28 +10,39 @@ use super::{Motion, Pet};
 impl Pet {
     /// Применяет наступившую случайную реакцию и обновляет учёт времени.
     pub(super) fn advance_routine(&mut self, now: Duration) {
+        self.advance_snow(now);
         self.sync_reactions(now);
+        self.routine
+            .advance(now, self.visible && !self.winter.playing());
         if self.routine.reaction_due(now)
             && self.press.is_none()
             && self.food.is_none()
             && self.seated_site().is_some()
             && self.presentation(now).0.pose == Pose::Idle
         {
-            let reaction = if self.reaction_random.next().is_multiple_of(2) {
+            let roll = self.reaction_random.next();
+            if roll.is_multiple_of(3)
+                && self.routine.speech_at(now).is_none()
+                && self.winter.announce(now)
+            {
+                return;
+            }
+            let reaction = if roll.is_multiple_of(2) {
                 animation::RESTORE_STRETCH
             } else {
                 CLICK_JUMP
             };
             self.motion = Motion::Reaction(Animation::new(now, reaction));
         }
-        self.routine.advance(now, self.visible);
     }
 
     /// Обновляет расписание реакций с учётом видимости, сна и меню.
     pub(super) fn sync_reactions(&mut self, now: Duration) {
         let awake = !matches!(self.motion, Motion::Sleeping(_));
-        self.routine
-            .set_reactions_enabled(self.visible && awake && !self.menu_open, now);
+        self.routine.set_reactions_enabled(
+            self.visible && awake && !self.menu_open && !self.winter.playing(),
+            now,
+        );
     }
 
     /// Запускает потягивание после возвращения питомца на рабочий стол.

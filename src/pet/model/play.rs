@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use crate::pet::{
-    food::FoodWalk,
+    food::{FoodRun, FoodWalk},
     physics::Fall,
-    traversal::{FoodSite, FoodStep, plan_food_route, random_food_site},
+    traversal::{FoodSite, FoodStep, Jump, plan_food_route, random_food_site},
 };
 
 use super::{Motion, Pet};
@@ -24,16 +24,30 @@ impl Pet {
         })
     }
 
-    fn ready_to_play(&self) -> bool {
-        self.visible
-            && self.press.is_none()
-            && !matches!(self.motion, Motion::Falling(..) | Motion::Jump(_))
+    /// Проверяет достижимость следующего угощения без изменения последовательности целей.
+    pub(crate) fn can_hunt_food(&self) -> bool {
+        let mut random = self.food_random;
+        self.choose_food(random.next()).is_some()
     }
 
-    /// Выбирает достижимую точку для угощения с заданным начальным числом.
-    pub(super) fn choose_food(&self, now: Duration, seed: u64) -> Option<FoodSite> {
-        let from = self.ready_to_play().then(|| self.seated_site()).flatten()?;
-        random_food_site(&self.desktop, from, self.size, now, seed)
+    /// Начинает поиск и расходует случайное число только при наличии доступной цели.
+    pub(super) fn start_food_hunt(&mut self) {
+        let mut random = self.food_random;
+        if let Some(site) = self.choose_food(random.next()) {
+            self.food_random = random;
+            self.stroke = None;
+            self.affection.interrupt(true);
+            self.restore_stretch = false;
+            self.motion = Motion::Resting;
+            self.food = Some(FoodRun::new(site));
+        }
+    }
+
+    fn choose_food(&self, seed: u64) -> Option<FoodSite> {
+        if !self.can_start_ground_action() {
+            return None;
+        }
+        random_food_site(&self.desktop, self.seated_site()?, self.size, seed)
     }
 
     /// Перемещает питомца по текущему участку пути к угощению.
@@ -73,11 +87,17 @@ impl Pet {
             food.eat(now);
             return;
         }
-        match plan_food_route(&self.desktop, from, goal, self.size, now) {
+        match plan_food_route(&self.desktop, from, goal, self.size) {
             Some(FoodStep::Walk(to)) => {
                 self.motion = Motion::FoodWalk(FoodWalk::new(self.feet, to, self.size, now))
             }
-            Some(FoodStep::Jump(jump)) => self.motion = Motion::Jump(jump),
+            Some(FoodStep::Jump(target)) => {
+                if let Some(jump) = Jump::for_food(self.feet, target, self.size, now) {
+                    self.motion = Motion::Jump(jump);
+                } else {
+                    food.block();
+                }
+            }
             Some(FoodStep::Drop(from)) => {
                 self.feet = from;
                 self.support = None;

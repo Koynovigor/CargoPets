@@ -19,6 +19,10 @@ use crate::text::resource;
 use super::{design, last_error};
 
 /// Рисует полосу прокрутки, сохраняя системный диапазон, ввод и интерфейс доступности.
+///
+/// # Errors
+///
+/// Возвращает ошибку подключения оконной процедуры к полосе прокрутки.
 pub(super) fn attach(control: HWND) -> io::Result<()> {
     // SAFETY: Подкласс принадлежит текущему потоку и снимается при уничтожении контрола.
     if unsafe { SetWindowSubclass(control, Some(procedure), 1, 0) } == 0 {

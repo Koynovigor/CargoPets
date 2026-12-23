@@ -170,6 +170,39 @@ class AssetCheckerTests(unittest.TestCase):
             "assets/animation-catalog.json#/clips/jump/frames/0/duration_ms",
         )
 
+    def test_winter_registration_and_chime_period_have_checked_coordinates_and_time(self):
+        self.catalog["winter"] = {
+            "hat_px": [1, 1],
+            "heart_px": [2, 0],
+            "sleep_px": [3, 2],
+            "snow_entry_ms": 800,
+            "snow_leg_ms": 3100,
+            "snow_catch_delay_ms": 52,
+            "snow_return_ms": 900,
+            "party_entry_ms": 3200,
+            "chime_ms": 1050,
+            "fireworks_ms": 6300,
+        }
+        run = self.run_emitter()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        for field, invalid, code in (
+            ("hat_px", [4, 2], "point_outside_canvas"),
+            ("heart_px", [2, -1], "point_outside_canvas"),
+            ("sleep_px", [0, 5], "point_outside_canvas"),
+            ("chime_ms", 0, "invalid_duration"),
+            ("snow_leg_ms", False, "invalid_duration"),
+        ):
+            with self.subTest(field=field):
+                old = self.catalog["winter"][field]
+                self.catalog["winter"][field] = invalid
+                self.assert_rejection(
+                    self.run_check("check-catalog"), code,
+                    f"assets/animation-catalog.json#/winter/{field}",
+                )
+                self.catalog["winter"][field] = old
+        self.catalog["winter"]["chime_ms"] = 1150
+        self.assert_rejection(self.run_emitter("--check"), "stale_rust_output", "generated/model.rs")
+
     def test_anchor_on_outer_edge_is_outside_canvas(self):
         self.catalog["assets"]["jump/air"]["anchor_px"] = [4, 3]
         self.assert_rejection(

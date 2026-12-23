@@ -22,6 +22,11 @@ pub(super) struct Landmark {
 }
 
 impl Landmark {
+    /// Возвращает точку до отражения и масштабирования.
+    pub(super) const fn local(self) -> Point {
+        self.point
+    }
+
     const fn new(point: Point, anchor: Point, width: i32) -> Self {
         Self {
             point,
@@ -173,6 +178,7 @@ fn sample(frames: &[Cel], mut time: u128, looping: bool) -> Option<Sample> {
         let contact = matches!(
             pose,
             Pose::FeedBiteFirst
+                | Pose::SnowLeapCatch
                 | Pose::FeedBiteSecond
                 | Pose::FoodFoundBite
                 | Pose::LandHardContact

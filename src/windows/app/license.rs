@@ -48,6 +48,10 @@ pub(super) struct LicenseWindow(HWND);
 
 impl LicenseWindow {
     /// Создаёт окно возле настроек, оставляя основной цикл свободным.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку регистрации класса или создания окна с текстом лицензии.
     pub(super) fn open(settings: HWND) -> io::Result<Self> {
         // SAFETY: Окна принадлежат текущему GUI-потоку, имя класса статическое.
         unsafe {

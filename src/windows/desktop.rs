@@ -407,17 +407,19 @@ mod tests {
         Win32::{
             System::LibraryLoader::GetModuleHandleW,
             UI::WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, MSG, PM_REMOVE, PeekMessageW,
-                RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE,
-                SWP_NOZORDER, SetWindowLongW, SetWindowPos, ShowWindow, UnregisterClassW,
-                WNDCLASSW, WS_EX_NOACTIVATE, WS_POPUP,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SW_HIDE,
+                SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongW,
+                SetWindowPos, ShowWindow, UnregisterClassW, WNDCLASSW, WS_EX_NOACTIVATE, WS_POPUP,
             },
         },
         w,
     };
 
     use super::*;
-    use crate::pet::{Action, Pet, PetCommand, Size};
+    use crate::{
+        pet::{Action, Pet, PetCommand, Size},
+        windows::frame_clock::FrameClock,
+    };
 
     fn test_desktop(ledges: Vec<Ledge>) -> Desktop {
         Desktop::new(
@@ -536,7 +538,7 @@ mod tests {
             Size::NORMAL,
             Desktop::new(monitor, Vec::new(), Vec::new()),
         );
-        assert!(!pet.can_hunt_food(Duration::ZERO));
+        assert!(!pet.can_hunt_food());
         pet.update(Action::Command(PetCommand::FoodHunt), Duration::ZERO);
         pet.update(Action::Tick, Duration::from_millis(500));
         let view = pet.view(Duration::from_millis(500));
@@ -751,12 +753,6 @@ mod tests {
         );
     }
 
-    fn receive_change(window: &TestWindow) -> bool {
-        let mut message = MSG::default();
-        // SAFETY: MSG доступна для записи, фильтр выбирает уведомления тестового окна.
-        unsafe { PeekMessageW(&mut message, window.0, CHANGED, CHANGED, PM_REMOVE) != 0 }
-    }
-
     #[test]
     fn an_external_window_change_reaches_the_pet_message_queue() {
         const EVENT_SOURCE: &str = "CARGOPETS_TEST_EVENT_SOURCE";
@@ -777,13 +773,16 @@ mod tests {
             .output()
             .unwrap();
         assert!(child.status.success(), "{child:?}");
+        let mut clock = FrameClock::new().unwrap();
         let deadline = Instant::now() + Duration::from_secs(2);
-        while !receive_change(&window) {
-            assert!(
-                Instant::now() < deadline,
-                "external WinEvents should wake the window"
-            );
-            std::thread::sleep(Duration::from_millis(10));
+        loop {
+            let message = clock
+                .next(Some(deadline))
+                .unwrap()
+                .expect("external WinEvents should wake the window");
+            if message.hwnd == window.0 && message.message == CHANGED {
+                break;
+            }
         }
     }
 

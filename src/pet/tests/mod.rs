@@ -2,6 +2,7 @@ mod activities;
 mod food_hunt;
 mod gesture;
 mod movement;
+mod new_year;
 mod routine;
 
 use std::time::Duration;

@@ -42,13 +42,14 @@ impl Pet {
             size: self.size,
             mirrored,
         };
+        let festive = self.winter.festive();
         let mut props = [None; 5];
         if self.visible {
             if let Motion::Feeding(care) = self.motion {
                 care.show_props(now, frame, &mut props);
             }
             if let Motion::Sleeping(body) = self.motion {
-                props[0] = sleeping_prop(frame, body, now);
+                props[0] = sleeping_prop(frame, body, now, festive);
             }
             if let Some(food) = &self.food {
                 let held = match self.press {
@@ -61,9 +62,12 @@ impl Pet {
                 };
                 props[0] = food.prop(self.size, held, now);
             }
-            props[4] = self.affection.prop(now, frame);
+            props[4] = self.affection.prop(now, frame, festive);
         }
-        View {
+        let mut view = View {
+            scene: None,
+            countdown: None,
+            festive,
             frame,
             needs_timer: self.visible
                 && (animated
@@ -73,7 +77,9 @@ impl Pet {
             activity_active: self.visible && activity_active,
             props,
             speech: self.visible.then(|| self.routine.speech_at(now)).flatten(),
-        }
+        };
+        self.present_winter(&mut view, now);
+        view
     }
 
     /// Выбирает позу, подъём, направление и наличие анимации для текущего движения.

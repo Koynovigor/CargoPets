@@ -4,6 +4,7 @@ mod autostart;
 mod brand;
 mod desktop;
 mod diagnostics;
+mod festival;
 mod frame_clock;
 mod menu;
 mod plush;

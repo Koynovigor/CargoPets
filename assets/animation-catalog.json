@@ -187,6 +187,40 @@
         "food_fx",
         "food_blocked"
       ]
+    },
+    {
+      "number": 15,
+      "id": "gift",
+      "name": "Подарок",
+      "trigger": "Команда «Подарок».",
+      "observable": "Достаёт коробку из-под ёлки, открывает и съедает своё угощение.",
+      "clips": [
+        "gift_open",
+        "feed",
+        "meal_fx"
+      ]
+    },
+    {
+      "number": 16,
+      "id": "snow",
+      "name": "Снегопад",
+      "trigger": "Десять минут бездействия.",
+      "observable": "На всех экранах идёт снег. На нижней опоре питомец догоняет отдельные снежинки.",
+      "clips": [
+        "drag_run",
+        "snow_leap"
+      ]
+    },
+    {
+      "number": 17,
+      "id": "midnight",
+      "name": "Встреча Нового года",
+      "trigger": "Команда с годом в меню действий.",
+      "observable": "Восемь питомцев подходят к ёлке. На двенадцатом ударе поднимают бокалы, появляются год и фейерверк.",
+      "clips": [
+        "ledge_walk",
+        "toast"
+      ]
     }
   ],
   "assets": {
@@ -1080,6 +1114,123 @@
         156
       ],
       "track": "body"
+    },
+    "gift_open/watch": {
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "track": "body"
+    },
+    "gift_open/reach": {
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "track": "body"
+    },
+    "gift_open/pull": {
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "track": "body"
+    },
+    "gift_open/unwrap": {
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "track": "body"
+    },
+    "gift_open/delight": {
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "track": "body"
+    },
+    "snow_leap/coil": {
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "track": "body"
+    },
+    "snow_leap/spring": {
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "track": "body"
+    },
+    "snow_leap/catch": {
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "track": "body"
+    },
+    "snow_leap/float": {
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "track": "body"
+    },
+    "snow_leap/land": {
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "track": "body"
+    },
+    "toast/left": {
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "track": "body"
+    },
+    "toast/cheer": {
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "track": "body"
+    },
+    "toast/right": {
+      "width_px": 144,
+      "height_px": 160,
+      "anchor_px": [
+        68,
+        156
+      ],
+      "track": "body"
     }
   },
   "clips": {
@@ -1181,7 +1332,8 @@
       "track": "body",
       "activities": [
         1,
-        2
+        2,
+        16
       ],
       "playback": "loop",
       "facing": "mirror_right",
@@ -1529,7 +1681,8 @@
     "feed": {
       "track": "body",
       "activities": [
-        5
+        5,
+        15
       ],
       "playback": "once",
       "facing": "mirror_right",
@@ -1848,7 +2001,8 @@
       "activities": [
         10,
         11,
-        18
+        18,
+        17
       ],
       "playback": "loop",
       "facing": "mirror_right",
@@ -2252,7 +2406,8 @@
     "meal_fx": {
       "track": "prop",
       "activities": [
-        5
+        5,
+        15
       ],
       "playback": "event",
       "facing": "front",
@@ -2364,6 +2519,198 @@
           "review": "Силуэт, опора, пятна и морда совпадают с кадром покоя. Изменения видны только в области бровей."
         }
       ]
+    },
+    "gift_open": {
+      "track": "body",
+      "activities": [
+        15
+      ],
+      "playback": "once",
+      "facing": "mirror_right",
+      "description": "Подарок под ёлкой",
+      "frames": [
+        {
+          "phase": "watch",
+          "asset": "gift_open/watch",
+          "duration_ms": 810,
+          "grounding": "grounded",
+          "pose": "Смотрит на растущую ёлку.",
+          "review": "На макушке загорается звезда."
+        },
+        {
+          "phase": "reach",
+          "asset": "gift_open/reach",
+          "duration_ms": 600,
+          "grounding": "grounded",
+          "pose": "Тянется к банту.",
+          "review": "Лапка касается узла под ветками.",
+          "landmarks_px": {
+            "ribbon": [
+              138,
+              128
+            ]
+          }
+        },
+        {
+          "phase": "pull",
+          "asset": "gift_open/pull",
+          "duration_ms": 840,
+          "grounding": "grounded",
+          "pose": "Подтягивает коробку за ленту.",
+          "review": "Коробка останавливается перед питомцем.",
+          "landmarks_px": {
+            "ribbon": [
+              110,
+              128
+            ]
+          }
+        },
+        {
+          "phase": "unwrap",
+          "asset": "gift_open/unwrap",
+          "duration_ms": 540,
+          "grounding": "grounded",
+          "pose": "Поддевает крышку.",
+          "review": "Бант уходит вслед за крышкой."
+        },
+        {
+          "phase": "delight",
+          "asset": "gift_open/delight",
+          "duration_ms": 810,
+          "grounding": "grounded",
+          "pose": "Радуется находке.",
+          "review": "Угощение поднимается из коробки и попадает в точку кормления."
+        }
+      ]
+    },
+    "snow_leap": {
+      "track": "body",
+      "activities": [
+        16
+      ],
+      "playback": "once",
+      "facing": "mirror_right",
+      "description": "Ловля снежинки",
+      "frames": [
+        {
+          "phase": "coil",
+          "asset": "snow_leap/coil",
+          "duration_ms": 170,
+          "grounding": "grounded",
+          "pose": "Приседает перед прыжком.",
+          "review": "Снежинка приближается сверху."
+        },
+        {
+          "phase": "spring",
+          "asset": "snow_leap/spring",
+          "duration_ms": 150,
+          "grounding": "airborne",
+          "pose": "Тянется вверх.",
+          "review": "Лапы отрываются от опоры.",
+          "render_lift_px": 25
+        },
+        {
+          "phase": "catch",
+          "asset": "snow_leap/catch",
+          "duration_ms": 220,
+          "grounding": "airborne",
+          "pose": "Ловит снежинку открытым ртом.",
+          "review": "На вершине прыжка снежинка рассыпается.",
+          "render_lift_px": 45,
+          "landmarks_px": {
+            "mouth": [
+              84,
+              121
+            ]
+          }
+        },
+        {
+          "phase": "float",
+          "asset": "snow_leap/float",
+          "duration_ms": 160,
+          "grounding": "airborne",
+          "pose": "Плавно опускается.",
+          "review": "Искорки остаются на месте контакта.",
+          "render_lift_px": 19
+        },
+        {
+          "phase": "land",
+          "asset": "snow_leap/land",
+          "duration_ms": 210,
+          "grounding": "grounded",
+          "pose": "Приземляется с улыбкой.",
+          "review": "Лапы на опоре до следующего разбега."
+        }
+      ]
+    },
+    "toast": {
+      "track": "body",
+      "activities": [
+        17
+      ],
+      "playback": "loop",
+      "facing": "mirror_right",
+      "description": "Праздничное покачивание с бокалом",
+      "frames": [
+        {
+          "phase": "left",
+          "asset": "toast/left",
+          "duration_ms": 430,
+          "grounding": "grounded",
+          "pose": "Склоняет голову к соседу.",
+          "review": "Передняя лапка выступает из бока и обхватывает ножку бокала. Чаша видна выше пальцев.",
+          "landmarks_px": {
+            "glass": [
+              121,
+              123
+            ]
+          }
+        },
+        {
+          "phase": "cheer",
+          "asset": "toast/cheer",
+          "duration_ms": 240,
+          "grounding": "grounded",
+          "pose": "Улыбается с закрытыми глазами.",
+          "review": "На последнем ударе поднимает бокал.",
+          "landmarks_px": {
+            "glass": [
+              124,
+              101
+            ]
+          }
+        },
+        {
+          "phase": "right",
+          "asset": "toast/right",
+          "duration_ms": 430,
+          "grounding": "grounded",
+          "pose": "Кивает в другую сторону.",
+          "review": "Бокал не заслоняет глаза."
+        }
+      ]
     }
+  },
+  "winter": {
+    "review": "Меховая опушка следует за макушкой при наклонах, сжатии и отражении. Снег проходит весь физический экран. Куранты начинают с восьмого удара. Между объектами и эффектами встречи фон полностью прозрачен. Все декоративные слои пропускают указатель.",
+    "hat_px": [
+      74,
+      69
+    ],
+    "heart_px": [
+      71,
+      9
+    ],
+    "sleep_px": [
+      125,
+      44
+    ],
+    "snow_catch_delay_ms": 73,
+    "snow_entry_ms": 1250,
+    "snow_leg_ms": 3200,
+    "snow_return_ms": 2550,
+    "party_entry_ms": 3000,
+    "chime_ms": 1100,
+    "fireworks_ms": 7400
   }
 }

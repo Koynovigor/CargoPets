@@ -1,7 +1,5 @@
 use std::time::Duration;
 
-use crate::text::resource;
-
 const SPEECH_TIME: Duration = Duration::from_secs(12);
 
 /// Период случайных действий питомца в целых минутах.
@@ -71,14 +69,6 @@ impl Speech {
     /// Виды напоминаний в порядке показа при совпадении сроков.
     pub(crate) const ALL: [Self; 2] = [Self::Stretch, Self::RestEyes];
 
-    /// Возвращает текст для облачка реплики.
-    pub(crate) fn text(self) -> &'static str {
-        match self {
-            Self::Stretch => resource!(REMINDER_STRETCH),
-            Self::RestEyes => resource!(REMINDER_EYES),
-        }
-    }
-
     /// Исходные параметры напоминания при отсутствии сохранённого значения.
     pub(crate) fn default_settings(self) -> ReminderSettings {
         ReminderSettings::new(
@@ -90,7 +80,8 @@ impl Speech {
         )
     }
 
-    fn index(self) -> usize {
+    /// Индекс параметров напоминания в порядке `Speech::ALL`.
+    pub(crate) const fn index(self) -> usize {
         match self {
             Self::Stretch => 0,
             Self::RestEyes => 1,

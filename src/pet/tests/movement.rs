@@ -221,15 +221,19 @@ fn a_leftward_jump_faces_the_destination_until_the_paws_have_landed() {
     panic!("the jump did not land on the left ledge");
 }
 
-#[test]
-fn a_jump_descends_to_the_first_exposed_replacement() {
-    let source = top(1, 100, 260, 400);
-    let mut pet = Pet::new(
+fn pet_at_window_gap() -> Pet {
+    Pet::new(
         Point::new(162, 244),
         Point::new(4, 4),
         Size::NORMAL,
-        desktop(vec![source, top(2, 285, 420, 430)]),
-    );
+        desktop(vec![top(1, 100, 260, 400), top(2, 285, 420, 430)]),
+    )
+}
+
+#[test]
+fn a_jump_descends_to_the_first_exposed_replacement() {
+    let source = top(1, 100, 260, 400);
+    let mut pet = pet_at_window_gap();
     pet.update(Action::Command(PetCommand::WindowJump), at(0));
     let airborne = (0..1000)
         .step_by(20)
@@ -267,12 +271,7 @@ fn a_jump_can_clear_the_source_to_reach_a_farther_point_on_the_same_target() {
 
 #[test]
 fn a_winding_up_jump_moves_with_its_source_and_takes_off_on_time() {
-    let mut pet = Pet::new(
-        Point::new(162, 244),
-        Point::new(4, 4),
-        Size::NORMAL,
-        desktop(vec![top(1, 100, 260, 400), top(2, 285, 420, 430)]),
-    );
+    let mut pet = pet_at_window_gap();
     pet.update(Action::Command(PetCommand::WindowJump), at(0));
     pet.update(
         Action::SetDesktop(desktop(vec![top(1, 130, 290, 420), top(2, 320, 460, 450)])),
@@ -292,12 +291,7 @@ fn a_winding_up_jump_moves_with_its_source_and_takes_off_on_time() {
 
 #[test]
 fn an_early_contact_replaces_the_airborne_frame() {
-    let mut pet = Pet::new(
-        Point::new(162, 244),
-        Point::new(4, 4),
-        Size::NORMAL,
-        desktop(vec![top(1, 100, 260, 400), top(2, 285, 420, 430)]),
-    );
+    let mut pet = pet_at_window_gap();
     pet.update(Action::Command(PetCommand::WindowJump), at(0));
     let rising = (0..1000)
         .step_by(15)

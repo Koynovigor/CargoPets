@@ -108,7 +108,8 @@ impl Feeding {
     }
 }
 
-fn attached(frame: Frame, pose: Pose, local: Point) -> Prop {
+/// Регистрирует декоративный слой относительно ориентированного тела.
+pub(super) fn attached(frame: Frame, pose: Pose, local: Point) -> Prop {
     let origin = frame.draw_origin();
     let x = if frame.mirrored {
         Size::NORMAL.width() - 1 - local.x
@@ -128,13 +129,23 @@ fn attached(frame: Frame, pose: Pose, local: Point) -> Prop {
 }
 
 /// Поднимает знак сна во время сворачивания и оставляет его над спящим питомцем.
-pub(super) fn sleeping_prop(body: Frame, sleep: Animation, now: Duration) -> Option<Prop> {
+pub(super) fn sleeping_prop(
+    body: Frame,
+    sleep: Animation,
+    now: Duration,
+    festive: bool,
+) -> Option<Prop> {
     let curl = sleep
         .starts_pose(Pose::SleepEnterCurl)
         .filter(|&curl| curl <= now)?;
     let rise_time = sleep.ends_at().saturating_sub(curl).as_millis().max(1);
     let elapsed = now.saturating_sub(curl).as_millis().min(rise_time);
-    let mut sign = attached(body, Pose::SleepFxZ, animation::SLEEP_FX_ATTACHMENT);
+    let anchor = if festive {
+        animation::WINTER_SLEEP
+    } else {
+        animation::SLEEP_FX_ATTACHMENT
+    };
+    let mut sign = attached(body, Pose::SleepFxZ, anchor);
     sign.anchor.y -= body.size.scale((elapsed * 10 / rise_time) as i32);
     Some(sign)
 }
@@ -182,14 +193,19 @@ impl Affection {
     }
 
     /// Возвращает поднимающееся над головой сердце, пропускающее ввод.
-    pub(super) fn prop(&self, now: Duration, body: Frame) -> Option<Prop> {
+    pub(super) fn prop(&self, now: Duration, body: Frame, festive: bool) -> Option<Prop> {
         let start = self.started?;
         let effect = Animation::new(start, animation::HEART_FX);
         let frame = effect.frame_at(now)?;
         let elapsed = now.saturating_sub(start).as_millis();
         let length = (effect.ends_at() - start).as_millis().max(1);
         let rise = (elapsed * 24 / length) as i32;
-        let mut heart = attached(body, frame.pose, animation::HEART_FX_ATTACHMENT);
+        let anchor = if festive {
+            animation::WINTER_HEART
+        } else {
+            animation::HEART_FX_ATTACHMENT
+        };
+        let mut heart = attached(body, frame.pose, anchor);
         heart.anchor.y -= body.size.scale(rise);
         Some(heart)
     }

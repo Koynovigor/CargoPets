@@ -62,7 +62,7 @@ use super::{
 
 pub(super) use contents::Content;
 pub(super) use dashboard::Settings;
-pub(super) use events::{ActivityCommand, Event};
+pub(super) use events::Event;
 
 use contents::{PageSize, PageSizes};
 use controls::{
@@ -157,8 +157,14 @@ impl Panel {
         owner: HWND,
         frame: Frame,
         variant: IconVariant,
+        year: Option<u16>,
     ) -> io::Result<Self> {
-        Self::open_anchored(owner, Anchor::Pet(frame), Content::Activities, variant)
+        Self::open_anchored(
+            owner,
+            Anchor::Pet(frame),
+            Content::Activities(year),
+            variant,
+        )
     }
 
     /// Показывает реплику о новой версии с кнопкой обновления без смены активного окна.
@@ -183,7 +189,11 @@ impl Panel {
         prepare_controls(&content)?;
         let main = matches!(anchor, Anchor::Main(_));
         let activate = !matches!(content, Content::UpdateNotice);
-        let pages = PageSizes::measure()?;
+        let pages = PageSizes::measure(if let Content::Activities(year) = &content {
+            *year
+        } else {
+            None
+        })?;
         let page = pages.page(&content);
         // SAFETY: Инициализация и создание окна выполняются на одном GUI-потоке.
         unsafe {
@@ -346,6 +356,10 @@ impl Panel {
     }
 
     /// Переводит существующее окно, сохраняя его размеры и возвращая фокус к выбору языка.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку удаления, создания или перерисовки элементов основного окна.
     pub(super) fn relocalize_main(
         &self,
         settings: Settings,
@@ -444,6 +458,21 @@ impl Panel {
                 0,
             );
         }
+    }
+
+    /// Применяет флажок к миниатюрам после сохранения или отката.
+    pub(super) fn set_new_year(&self, enabled: bool) {
+        // SAFETY: Обновляем дочерние элементы своего окна в потоке панели.
+        unsafe {
+            SendMessageW(
+                GetDlgItem(self.hwnd, dashboard::NEW_YEAR),
+                BM_SETCHECK,
+                usize::from(enabled) * BST_CHECKED as usize,
+                0,
+            );
+            InvalidateRect(self.hwnd, null(), 0);
+        }
+        dashboard::refresh_characters(self.hwnd);
     }
 
     fn set_slider(&self, slider: Slider, value: u32) {

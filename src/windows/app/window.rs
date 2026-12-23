@@ -17,8 +17,8 @@ use windows_sys::{
             SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, SystemParametersInfoW, WM_APP, WM_CANCELMODE,
             WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_MOUSEACTIVATE,
             WM_POINTERACTIVATE, WM_POINTERCAPTURECHANGED, WM_POWERBROADCAST, WM_SETTINGCHANGE,
-            WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-            WS_EX_TOPMOST, WS_POPUP,
+            WM_TIMECHANGE, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
         },
     },
     w,
@@ -34,6 +34,8 @@ use crate::windows::{CANCEL_PRESS, TITLE, art::Surface, desktop, last_error, tra
 const CLASS: windows_sys::core::PCWSTR = w!("CargoPets.Pet");
 /// Запрос открыть окно приложения из другого процесса CargoPets.
 pub(super) const OPEN_MAIN: u32 = WM_APP + 8;
+/// Повторное чтение местной даты, даже если питомец в данный момент скрыт.
+pub(super) const CALENDAR_CHANGED: u32 = WM_APP + 9;
 
 /// Передаёт работающему питомцу запрос на показ окна приложения.
 pub(super) fn open_running_app() {
@@ -201,8 +203,14 @@ unsafe extern "system" fn window_proc(
             desktop::acknowledge();
             0
         }
-        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
-            desktop::invalidate();
+        WM_TIMECHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
+            if matches!(message, WM_TIMECHANGE | WM_SETTINGCHANGE) {
+                // SAFETY: В очередь владельца передаётся только числовой код, без указателей из lparam.
+                unsafe { PostMessageW(hwnd, CALENDAR_CHANGED, 0, 0) };
+            }
+            if message != WM_TIMECHANGE {
+                desktop::invalidate();
+            }
             // SAFETY: Аргументы передала Windows, включая срок жизни указателей в lparam.
             unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
         }

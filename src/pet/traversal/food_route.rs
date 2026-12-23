@@ -1,12 +1,10 @@
 //! Выбор места и маршрута к угощению на видимых опорах.
-use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
-    time::Duration,
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use crate::pet::{
+    Desktop, Point, Side, Size, WindowId,
+    physics::{JumpTarget, WindowSupport},
 };
-
-use crate::pet::{Desktop, Point, Side, Size, WindowId, physics::WindowSupport};
-
-use super::Jump;
 
 /// Положение угощения или лап на видимой оконной кромке либо нижней опоре.
 #[derive(Clone, Copy)]
@@ -19,15 +17,11 @@ pub(in crate::pet) struct FoodSite {
 
 /// Следующий безопасный участок пути к угощению в текущем снимке рабочего стола.
 #[derive(Clone, Copy)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Шаг передаётся по значению, очередь маршрута хранит индекс шага"
-)]
 pub(in crate::pet) enum FoodStep {
     /// Пройти по непрерывной опоре до этой точки.
     Walk(Point),
-    /// Выполнить прыжок с проверкой опор на снижении.
-    Jump(Jump),
+    /// Выполнить прыжок к выбранной опоре с момента начала этого участка.
+    Jump(JumpTarget),
     /// Сойти с последнего пикселя физического края и продолжить падение.
     Drop(Point),
 }
@@ -38,7 +32,6 @@ pub(in crate::pet) fn plan_food_route(
     from: FoodSite,
     goal: FoodSite,
     size: Size,
-    now: Duration,
 ) -> Option<FoodStep> {
     let (from, from_span) = from.checked(desktop)?;
     let (goal, goal_span) = goal.checked(desktop)?;
@@ -46,7 +39,7 @@ pub(in crate::pet) fn plan_food_route(
         return (from.position != goal.position).then_some(FoodStep::Walk(goal.position));
     }
     let mut result = None;
-    search_food_sites(desktop, from, from_span, size, now, |span, _, step| {
+    search_food_sites(desktop, from, from_span, size, |span, _, step| {
         if span == goal_span {
             result = Some(step);
             return false;
@@ -61,14 +54,13 @@ pub(in crate::pet) fn random_food_site(
     desktop: &Desktop,
     from: FoodSite,
     size: Size,
-    now: Duration,
     entropy: u64,
 ) -> Option<FoodSite> {
     let (from, span) = from.checked(desktop)?;
     let source = from.support.map(|support| support.id);
     let clearance = size.scale(32);
     let mut windows = BTreeMap::new();
-    search_food_sites(desktop, from, span, size, now, |_, site, _| {
+    search_food_sites(desktop, from, span, size, |_, site, _| {
         if let Some(support) = site.support.filter(|support| {
             Some(support.id) != source && support.right - support.left > 2 * clearance
         }) {
@@ -129,10 +121,7 @@ pub(in crate::pet) fn nearest_food_site(
         .window_sites(preferred_feet.x, size)
         .filter(|support| distance(support.position) <= reach.pow(2))
         .min_by_key(|support| distance(support.position))
-        .map(|support| FoodSite {
-            position: support.position,
-            support: Some(support),
-        });
+        .map(FoodSite::on_window);
     let (floor, span) = desktop.walkable_floor(preferred_feet);
     let min = span.start + size.scale(32);
     let max = span.end - 1 - size.scale(32);
@@ -162,6 +151,13 @@ impl FoodSpan {
 }
 
 impl FoodSite {
+    fn on_window(support: WindowSupport) -> Self {
+        Self {
+            position: support.position,
+            support: Some(support),
+        }
+    }
+
     fn at(desktop: &Desktop, position: Point) -> Self {
         Self {
             position,
@@ -215,7 +211,6 @@ fn search_food_sites(
     from: FoodSite,
     start_span: FoodSpan,
     size: Size,
-    now: Duration,
     mut found: impl FnMut(FoodSpan, FoodSite, FoodStep) -> bool,
 ) {
     let mut seen = BTreeSet::from([start_span]);
@@ -229,15 +224,7 @@ fn search_food_sites(
                 site.support,
                 size,
             )
-            .filter_map(|target| {
-                let step = Jump::plan(site.position, target, size, now, true)?;
-                let support = step.destination();
-                let arrival = FoodSite {
-                    position: support.position,
-                    support: Some(support),
-                };
-                Some((arrival, FoodStep::Jump(step)))
-            });
+            .map(|target| (FoodSite::on_window(target.support), FoodStep::Jump(target)));
         let mut drops = [Side::Left, Side::Right].map(|side| food_drop(desktop, site, side));
         drops.sort_by_key(|drop| match drop {
             Some((_, FoodStep::Drop(_))) => 0,
@@ -251,11 +238,10 @@ fn search_food_sites(
             .into_iter()
             .flatten()
             .map(|target| {
-                let arrival = FoodSite {
-                    position: target.support.position,
-                    support: Some(target.support),
-                };
-                (arrival, FoodStep::Walk(target.origin))
+                (
+                    FoodSite::on_window(target.support),
+                    FoodStep::Walk(target.origin),
+                )
             });
         for (next, step) in jumps.chain(drops.into_iter().flatten()).chain(floor_walks) {
             let Some((next, span)) = next.checked(desktop) else {

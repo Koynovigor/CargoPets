@@ -1,7 +1,7 @@
 use super::events::MESSAGE;
 use super::*;
 use crate::{
-    pet::ReactionInterval,
+    pet::{PetCommand, ReactionInterval},
     windows::popup::{Preference, TAIL, frame_bounds, work_area},
 };
 use std::cell::Cell;
@@ -86,7 +86,7 @@ fn a_new_panel_stays_transparent_until_its_first_paint() {
     let panel = Panel::open(
         owner.0,
         Point::new(0, 0),
-        Content::Activities,
+        Content::Activities(None),
         IconVariant::Amber,
     );
     // SAFETY: hook получен на текущем потоке и ещё не снимался.
@@ -135,7 +135,7 @@ fn pet_choices_are_named_and_reachable_by_keyboard_and_mouse_in_both_layouts() {
             );
             SetFocus(GetDlgItem(panel.hwnd, VISIBILITY));
             for number in 1..=8 {
-                let label = crate::text::wide(&if selected == number {
+                let label = wide(&if selected == number {
                     resource!(format PET_SELECTED, number = number)
                 } else {
                     resource!(format PET_CHOICE, number = number)
@@ -204,6 +204,25 @@ fn test_owner() -> TestOwner {
     owner
 }
 
+fn tab_to(panel: &Panel, target: HWND, max_steps: usize) {
+    assert!(!target.is_null());
+    // SAFETY: GetFocus читает фокус очереди текущего потока.
+    let focus = || unsafe { GetFocus() };
+    for _ in 0..max_steps {
+        let hwnd = focus();
+        if hwnd == target {
+            return;
+        }
+        assert!(panel.handle_navigation(&MSG {
+            hwnd,
+            message: WM_KEYDOWN,
+            wParam: VK_TAB as WPARAM,
+            ..MSG::default()
+        }));
+    }
+    assert_eq!(focus(), target);
+}
+
 fn test_settings() -> Content {
     Content::Settings(Settings {
         character: crate::windows::plush::Character::default(),
@@ -213,6 +232,7 @@ fn test_settings() -> Content {
         inactivity_timeout: InactivityTimeout::DEFAULT,
         inactivity_pause: true,
         notifications: true,
+        new_year: None,
         language: None,
         autostart: Some(false),
         visible: true,
@@ -293,18 +313,7 @@ fn narrow_settings_scroll_to_a_control_reached_with_tab() {
             0,
         );
         let language = GetDlgItem(panel.hwnd, dashboard::LANGUAGE);
-        for _ in 0..32 {
-            if GetFocus() == language {
-                break;
-            }
-            assert!(panel.handle_navigation(&MSG {
-                hwnd: GetFocus(),
-                message: WM_KEYDOWN,
-                wParam: VK_TAB as WPARAM,
-                ..MSG::default()
-            }));
-        }
-        assert_eq!(GetFocus(), language);
+        tab_to(&panel, language, 32);
         let mut viewport = RECT::default();
         let mut control = RECT::default();
         assert_ne!(GetClientRect(panel.hwnd, &mut viewport), 0);
@@ -907,6 +916,218 @@ fn narrow_settings_fit_the_localized_labels() {
 }
 
 #[test]
+fn new_year_toggle_appears_only_in_season_and_takes_keyboard_and_pointer_in_both_layouts() {
+    let owner = test_owner();
+    let panel = open_full_settings(owner.0);
+    let Content::Settings(mut settings) = test_settings() else {
+        unreachable!()
+    };
+    // SAFETY: Все дочерние окна принадлежат потоку теста.
+    unsafe {
+        assert!(GetDlgItem(panel.hwnd, dashboard::NEW_YEAR).is_null());
+        settings.new_year = Some(true);
+        panel.relocalize_main(settings, IconVariant::Amber).unwrap();
+        let check = FindWindowExW(
+            panel.hwnd,
+            null_mut(),
+            w!("BUTTON"),
+            resource!(wide NEW_YEAR_ENABLED),
+        );
+        assert!(!check.is_null());
+        let measure = design::Measure::new().unwrap();
+        for width in [390, 816] {
+            let [w, h] = main_extent([width, 320], design::panel_dpi(panel.hwnd)).unwrap();
+            assert_ne!(
+                SetWindowPos(
+                    panel.hwnd,
+                    null_mut(),
+                    0,
+                    0,
+                    w,
+                    h,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+                ),
+                0
+            );
+            let last = FindWindowExW(
+                panel.hwnd,
+                null_mut(),
+                w!("BUTTON"),
+                wide(&resource!(format PET_CHOICE, number = 8)).as_ptr(),
+            );
+            SetFocus(last);
+            assert!(panel.handle_navigation(&MSG {
+                hwnd: last,
+                message: WM_KEYDOWN,
+                wParam: VK_TAB as WPARAM,
+                ..Default::default()
+            }));
+            assert_eq!(GetFocus(), check);
+            let mut bounds = RECT::default();
+            let mut window = RECT::default();
+            GetWindowRect(check, &mut bounds);
+            GetWindowRect(panel.hwnd, &mut window);
+            let mut pet = RECT::default();
+            assert_ne!(GetWindowRect(last, &mut pet), 0);
+            assert_ne!(IsWindowVisible(check), 0);
+            assert!(
+                bounds.left >= window.left
+                    && bounds.right <= window.right
+                    && bounds.top >= pet.bottom
+            );
+            let font = SendMessageW(
+                check,
+                windows_sys::Win32::UI::WindowsAndMessaging::WM_GETFONT,
+                0,
+                0,
+            ) as HFONT;
+            let text_width =
+                bounds.right - bounds.left - design::scale(26, design::panel_dpi(panel.hwnd));
+            assert!(text_width > 0);
+            assert!(
+                measure.wrapped_height(font, resource!(NEW_YEAR_ENABLED), text_width)
+                    <= bounds.bottom - bounds.top
+            );
+            assert!(
+                bounds.bottom > bounds.top
+                    && bounds.bottom <= window.bottom
+                    && bounds.top >= window.top
+            );
+            for (down, up, value, coord, expected) in [
+                (WM_KEYDOWN, WM_KEYUP, VK_SPACE as usize, 0, false),
+                (WM_LBUTTONDOWN, WM_LBUTTONUP, 1, (12 << 16) | 12, true),
+            ] {
+                SendMessageW(check, down, value, coord);
+                SendMessageW(check, up, if up == WM_KEYUP { value } else { 0 }, coord);
+                let mut msg = MSG::default();
+                assert_ne!(
+                    PeekMessageW(&mut msg, panel.hwnd, MESSAGE, MESSAGE, PM_REMOVE),
+                    0
+                );
+                assert!(matches!(panel.event(&msg),Some(Event::SetNewYear(v)) if v==expected));
+                panel.set_new_year(expected);
+                assert_eq!(GetFocus(), check);
+            }
+        }
+    }
+}
+
+#[test]
+fn seasonal_buttons_route_gift_snowfall_and_the_displayed_year_after_a_page_round_trip() {
+    for year in [None, Some(2032)] {
+        let owner = test_owner();
+        let content = Content::Activities(year);
+        let mut panel =
+            Panel::open(owner.0, Point::new(0, 0), content, IconVariant::Amber).unwrap();
+        panel
+            .replace(test_quick_settings(), IconVariant::Amber)
+            .unwrap();
+        panel
+            .replace(Content::Activities(year), IconVariant::Amber)
+            .unwrap();
+        // SAFETY: Окно, контролы и очередь принадлежат потоку теста.
+        unsafe {
+            let greeting = wide(&resource!(format HAPPY_NEW_YEAR, year = 2032));
+            let mut bounds = RECT::default();
+            assert_ne!(GetWindowRect(panel.hwnd, &mut bounds), 0);
+            let hunt = FindWindowExW(
+                panel.hwnd,
+                null_mut(),
+                w!("BUTTON"),
+                resource!(wide FOOD_HUNT),
+            );
+            let mut last = RECT::default();
+            assert_ne!(GetWindowRect(hunt, &mut last), 0);
+            for (title, expected) in [
+                (resource!(wide GIFT), PetCommand::Gift),
+                (resource!(wide SNOWFALL), PetCommand::Snowfall),
+                (greeting.as_ptr(), PetCommand::Celebrate),
+            ] {
+                let control = FindWindowExW(panel.hwnd, null_mut(), w!("BUTTON"), title);
+                assert_eq!(!control.is_null(), year.is_some());
+                if control.is_null() {
+                    continue;
+                }
+                let mut rect = RECT::default();
+                assert_ne!(GetWindowRect(control, &mut rect), 0);
+                assert_ne!(IsWindowVisible(control), 0);
+                assert!(rect.bottom > rect.top && rect.top >= last.bottom);
+                assert!(
+                    rect.left >= bounds.left
+                        && rect.right <= bounds.right
+                        && rect.bottom <= bounds.bottom
+                );
+                last = rect;
+                if expected == PetCommand::Gift {
+                    SendMessageW(control, BM_CLICK, 0, 0);
+                } else {
+                    SetFocus(control);
+                    SendMessageW(control, WM_KEYDOWN, VK_SPACE as WPARAM, 0);
+                    SendMessageW(control, WM_KEYUP, VK_SPACE as WPARAM, 0);
+                }
+                let mut msg = MSG::default();
+                assert_ne!(
+                    PeekMessageW(&mut msg, owner.0, MESSAGE, MESSAGE, PM_REMOVE),
+                    0
+                );
+                assert!(
+                    matches!(panel.event(&msg),Some(Event::Activity(command)) if command==expected)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_snowfall_button_by_the_taskbar_supports_tab_and_mouse_clicks() {
+    let owner = test_owner();
+    let area = work_area(Point::new(0, 0)).unwrap();
+    let frame = Frame {
+        origin: Point::new(area.right - 170, area.bottom - 160),
+        size: Size::NORMAL,
+        pose: crate::pet::Pose::Idle,
+        blend: None,
+        mirrored: false,
+    };
+    let panel = Panel::open_for_pet(owner.0, frame, IconVariant::Amber, Some(2032)).unwrap();
+    // SAFETY: Проверяем только окно панели, кнопки и очередь своего потока.
+    unsafe {
+        let mut menu = RECT::default();
+        assert_ne!(GetWindowRect(panel.hwnd, &mut menu), 0);
+        assert!(menu.left >= area.left && menu.top >= area.top);
+        assert!(menu.right <= area.right && menu.bottom <= area.bottom);
+        let gift = FindWindowExW(panel.hwnd, null_mut(), w!("BUTTON"), resource!(wide GIFT));
+        let snow = FindWindowExW(
+            panel.hwnd,
+            null_mut(),
+            w!("BUTTON"),
+            resource!(wide SNOWFALL),
+        );
+        assert!(!gift.is_null() && !snow.is_null());
+        SetFocus(gift);
+        assert!(panel.handle_navigation(&MSG {
+            hwnd: gift,
+            message: WM_KEYDOWN,
+            wParam: VK_TAB as WPARAM,
+            ..MSG::default()
+        }));
+        assert_eq!(GetFocus(), snow);
+        let point = (12 << 16) | 12;
+        SendMessageW(snow, WM_LBUTTONDOWN, 1, point);
+        SendMessageW(snow, WM_LBUTTONUP, 0, point);
+        let mut click = MSG::default();
+        assert_ne!(
+            PeekMessageW(&mut click, owner.0, MESSAGE, MESSAGE, PM_REMOVE),
+            0
+        );
+        assert!(matches!(
+            panel.event(&click),
+            Some(Event::Activity(PetCommand::Snowfall))
+        ));
+    }
+}
+
+#[test]
 fn notifications_and_inactivity_controls_report_separate_changes() {
     let owner = test_owner();
     let panel = open_full_settings(owner.0);
@@ -1172,18 +1393,7 @@ fn settings_exposes_the_update_button() {
             resource!(wide UPDATE_CHECK),
         );
         assert!(!button.is_null());
-        for _ in 0..32 {
-            if GetFocus() == button {
-                break;
-            }
-            assert!(panel.handle_navigation(&MSG {
-                hwnd: GetFocus(),
-                message: WM_KEYDOWN,
-                wParam: VK_TAB as WPARAM,
-                ..MSG::default()
-            }));
-        }
-        assert_eq!(GetFocus(), button);
+        tab_to(&panel, button, 32);
         SendMessageW(button, WM_KEYDOWN, VK_SPACE as WPARAM, 0);
         SendMessageW(button, WM_KEYUP, VK_SPACE as WPARAM, 0);
         let mut queued = MSG::default();
@@ -1293,18 +1503,7 @@ fn settings_exposes_activities_to_mouse_and_keyboard() {
             !activities.is_null(),
             "settings must expose the activities button"
         );
-        for _ in 0..6 {
-            if GetFocus() == activities {
-                break;
-            }
-            assert!(panel.handle_navigation(&MSG {
-                hwnd: GetFocus(),
-                message: WM_KEYDOWN,
-                wParam: VK_TAB as WPARAM,
-                ..MSG::default()
-            }));
-        }
-        assert_eq!(GetFocus(), activities);
+        tab_to(&panel, activities, 6);
         SendMessageW(activities, WM_KEYDOWN, VK_SPACE as WPARAM, 0);
         SendMessageW(activities, WM_KEYUP, VK_SPACE as WPARAM, 0);
         let mut queued = MSG::default();
@@ -1334,7 +1533,7 @@ fn activities_controls_route_each_command_and_return_to_settings() {
     )
     .unwrap();
     panel
-        .replace(Content::Activities, IconVariant::Amber)
+        .replace(Content::Activities(None), IconVariant::Amber)
         .unwrap();
     // SAFETY: Элементы, очередь и активное окно принадлежат текущему потоку.
     unsafe {
@@ -1359,14 +1558,14 @@ fn activities_controls_route_each_command_and_return_to_settings() {
         );
         assert!(matches!(
             panel.event(&queued),
-            Some(Event::Activity(ActivityCommand::Sleep))
+            Some(Event::Activity(PetCommand::Sleep))
         ));
 
         for (title, expected) in [
-            (resource!(wide FEED), ActivityCommand::Feed),
-            (resource!(wide SLEEP), ActivityCommand::Sleep),
-            (resource!(wide WINDOW_JUMP), ActivityCommand::WindowJump),
-            (resource!(wide FOOD_HUNT), ActivityCommand::FoodHunt),
+            (resource!(wide FEED), PetCommand::Feed),
+            (resource!(wide SLEEP), PetCommand::Sleep),
+            (resource!(wide WINDOW_JUMP), PetCommand::WindowJump),
+            (resource!(wide FOOD_HUNT), PetCommand::FoodHunt),
         ] {
             let button = FindWindowExW(panel.hwnd, null_mut(), w!("BUTTON"), title);
             assert!(!button.is_null());
@@ -1420,7 +1619,7 @@ fn replacing_tray_with_activities_fits_the_work_area() {
     )
     .unwrap();
     panel
-        .replace(Content::Activities, IconVariant::Amber)
+        .replace(Content::Activities(None), IconVariant::Amber)
         .unwrap();
     // SAFETY: Все окна и очередь принадлежат текущему потоку, RECT доступен для записи.
     unsafe {
@@ -1437,7 +1636,7 @@ fn the_action_panel_fits_each_line_of_a_localized_command() {
     let panel = Panel::open(
         owner.0,
         Point::new(0, 0),
-        Content::Activities,
+        Content::Activities(None),
         IconVariant::Amber,
     )
     .unwrap();
@@ -1472,7 +1671,7 @@ fn a_finished_page_transition_keeps_the_same_active_window_and_readable_controls
     let mut panel = Panel::open(
         owner.0,
         Point::new(0, 0),
-        Content::Activities,
+        Content::Activities(None),
         IconVariant::Amber,
     )
     .unwrap();
@@ -1530,7 +1729,7 @@ fn the_attached_panel_has_room_after_scaling_up_on_a_small_monitor() {
         size: Size::from_percent(200),
         ..normal
     };
-    let pages = PageSizes::measure().unwrap();
+    let pages = PageSizes::measure(None).unwrap();
     let dpi = Anchor::Pet(normal).fit_dpi(96, pages.max_dimensions(), Some(area));
     let inset = design::scale(TAIL, dpi).max(1);
     let dimensions = pages.page(&test_quick_settings()).dimensions;
@@ -1548,7 +1747,7 @@ fn an_action_status_expands_the_panel_and_clearing_it_recovers_the_space() {
     let mut panel = Panel::open(
         owner.0,
         Point::new(0, 0),
-        Content::Activities,
+        Content::Activities(None),
         IconVariant::Amber,
     )
     .unwrap();
@@ -1617,7 +1816,7 @@ fn activity_status_updates_the_visible_panel_without_moving_focus() {
     let mut panel = Panel::open(
         owner.0,
         Point::new(0, 0),
-        Content::Activities,
+        Content::Activities(None),
         IconVariant::Amber,
     )
     .unwrap();
@@ -1756,7 +1955,7 @@ fn the_attached_panel_keeps_its_position_during_a_size_slider_drag() {
         blend: None,
         mirrored: false,
     };
-    let mut panel = Panel::open_for_pet(owner.0, original, IconVariant::Amber).unwrap();
+    let mut panel = Panel::open_for_pet(owner.0, original, IconVariant::Amber, None).unwrap();
     panel
         .replace(test_quick_settings(), IconVariant::Amber)
         .unwrap();

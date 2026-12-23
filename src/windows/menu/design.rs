@@ -404,7 +404,7 @@ pub(super) fn paint_button(item: &DRAWITEMSTRUCT, primary: bool) {
 }
 
 /// Рисует постоянный контур выбора и отдельное выделение клавиатурного фокуса.
-pub(super) fn paint_character(item: &DRAWITEMSTRUCT, kind: Character) {
+pub(super) fn paint_character(item: &DRAWITEMSTRUCT, kind: Character, festive: bool) {
     use tiny_skia::Pixmap;
     use windows_sys::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, SetDIBitsToDevice,
@@ -440,19 +440,19 @@ pub(super) fn paint_character(item: &DRAWITEMSTRUCT, kind: Character) {
     let w = h * 9 / 10;
     // На поток окна приходится не более одной миниатюры каждого оформления для текущего DPI.
     thread_local! {
-        static THUMBNAILS: std::cell::RefCell<[Option<Pixmap>; Character::ALL.len()]> =
+        static THUMBNAILS: std::cell::RefCell<[Option<(bool, Pixmap)>; Character::ALL.len()]> =
             const { std::cell::RefCell::new([const { None }; Character::ALL.len()]) };
     }
     THUMBNAILS.with_borrow_mut(|cache| {
         let entry = &mut cache[kind as usize];
         if entry
             .as_ref()
-            .is_none_or(|image| image.height() != h as u32)
+            .is_none_or(|(dressed, image)| *dressed != festive || image.height() != h as u32)
         {
             let Some(mut image) = Pixmap::new(w as u32, h as u32) else {
                 return;
             };
-            crate::windows::art::thumbnail(&mut image, kind);
+            crate::windows::art::thumbnail(&mut image, kind, festive);
             let [r, g, b, _] = CARD.to_le_bytes();
             for pixel in image.data_mut().as_chunks_mut::<4>().0 {
                 let [red, green, blue, a] = *pixel;
@@ -461,9 +461,9 @@ pub(super) fn paint_character(item: &DRAWITEMSTRUCT, kind: Character) {
                 };
                 *pixel = [over(blue, b), over(green, g), over(red, r), 255];
             }
-            *entry = Some(image);
+            *entry = Some((festive, image));
         }
-        let Some(image) = entry else {
+        let Some((_, image)) = entry else {
             return;
         };
         let info = BITMAPINFO {

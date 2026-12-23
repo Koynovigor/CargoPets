@@ -2,7 +2,7 @@ use super::{Canvas, Character, INK, MILK, PINK, Palette, Rig, WHITE, curve, oval
 use Character::*;
 
 /// Рисует дальние детали, туловище, мордочку и опорные лапы в порядке перекрытия.
-pub(super) fn body(canvas: &mut Canvas<'_>, kind: Character, rig: Rig) {
+pub(super) fn body(canvas: &mut Canvas<'_>, kind: Character, rig: Rig, festive: bool) {
     let colors = kind.palette();
     let height = 1. - rig.squash;
     let width = 1. + rig.squash * 0.32;
@@ -54,6 +54,9 @@ pub(super) fn body(canvas: &mut Canvas<'_>, kind: Character, rig: Rig) {
             );
         }
     }
+    if festive {
+        super::hat::draw(&mut base, rig);
+    }
     // При повороте рот тянется к цели, дальний глаз остаётся над краем мордочки.
     let reach = ((rig.mouth_x - center - 4.) / 40.).clamp(0., 1.);
     let face_width = 1. - 0.38 * reach;
@@ -98,23 +101,29 @@ pub(super) fn body(canvas: &mut Canvas<'_>, kind: Character, rig: Rig) {
             -side * (1. + stride * 0.12),
             1.,
         );
-        let foot = match kind {
-            Giraffe | RedPanda | Puppy => colors.accent,
-            _ => colors.shade,
-        };
-        paw.plush(&art::PAW, foot, colors.edge, colors.edge);
-        paw.line_with_alpha(
-            &art::PAW_LIGHT,
-            if kind == Giraffe {
-                colors.shade
-            } else {
-                colors.light
-            },
-            1.35,
-            155,
-        );
-        paw.line(&art::TOES, colors.edge, 0.75);
+        paw_detail(&mut paw, kind);
     }
+}
+
+/// Общая форма, окраска и пальцы опорной и протянутой лапок.
+pub(super) fn paw_detail(paw: &mut Canvas<'_>, kind: Character) {
+    let colors = kind.palette();
+    let foot = match kind {
+        Giraffe | RedPanda | Puppy => colors.accent,
+        _ => colors.shade,
+    };
+    paw.plush(&art::PAW, foot, colors.edge, colors.edge);
+    paw.line_with_alpha(
+        &art::PAW_LIGHT,
+        if kind == Giraffe {
+            colors.shade
+        } else {
+            colors.light
+        },
+        1.35,
+        155,
+    );
+    paw.line(&art::TOES, colors.edge, 0.75);
 }
 
 fn giraffe_back(base: &mut Canvas<'_>, c: Palette, rig: Rig, space: f32) {
@@ -151,13 +160,7 @@ fn giraffe_top(base: &mut Canvas<'_>, c: Palette, rig: Rig) {
     let mut top = pivot.at(-72., -80., 0., 1., 1.);
     for (x, y, side) in [(0., 0., 1.), (147., -1., -1.)] {
         let mut horn = top.at(x, y, 0., side, 1.);
-        horn.gradient(
-            &art::HORN,
-            vec![
-                super::GradientStop::new(0., super::color(c.light, 255)),
-                super::GradientStop::new(1., super::color(c.shade, 255)),
-            ],
-        );
+        horn.shade(&art::HORN, c.light, c.shade, 0.);
         horn.line(&art::HORN, c.edge, 1.75);
     }
     top.fill(&art::MANE, 0xac4215);
@@ -374,13 +377,7 @@ fn muzzle(face: &mut Canvas<'_>, kind: Character, c: Palette) {
     }
     match kind {
         Giraffe => {
-            face.gradient(
-                &art::MUZZLE,
-                vec![
-                    super::GradientStop::new(0., super::color(c.light, 255)),
-                    super::GradientStop::new(1., super::color(c.shade, 255)),
-                ],
-            );
+            face.shade(&art::MUZZLE, c.light, c.shade, 0.);
             face.line_with_alpha(&art::MUZZLE, c.edge, 1.25, 196);
             face.line(&art::NOSTRILS, c.edge, 1.65);
         }
@@ -406,13 +403,7 @@ fn muzzle(face: &mut Canvas<'_>, kind: Character, c: Palette) {
                 (0xfff9eb, 0xe2bc98)
             };
             let patch = oval(0., -3., 14., 11.);
-            face.gradient(
-                &patch,
-                vec![
-                    super::GradientStop::new(0., super::color(light, 255)),
-                    super::GradientStop::new(1., super::color(shade, 255)),
-                ],
-            );
+            face.shade(&patch, light, shade, 0.);
             face.line_with_alpha(&patch, c.edge, 1.1, 117);
             if matches!(kind, Calico | Puppy | RedPanda) {
                 for side in [-1., 1.] {

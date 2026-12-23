@@ -32,19 +32,20 @@ const MAX_HEIGHT: i32 = HEIGHT * Size::MAX_PERCENT as i32 / 100;
 include!("animation_catalog.rs");
 
 /// Рисует миниатюру в общей позе покоя и в том же масштабе относительно холста, что и тело.
-pub(super) fn thumbnail(pixels: &mut Pixmap, character: Character) {
+pub(super) fn thumbnail(pixels: &mut Pixmap, character: Character, festive: bool) {
     plush::draw(
         pixels,
         character,
         Pose::Idle,
         None,
         ASSET_CANVASES[Pose::Idle.asset_index()],
+        festive,
     );
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Artwork {
-    Body(Character),
+    Body(Character, bool),
     Prop(Option<Character>),
 }
 
@@ -93,12 +94,13 @@ impl Layer {
         plush::draw(
             &mut layer.pixels,
             match key.art {
-                Artwork::Body(kind) | Artwork::Prop(Some(kind)) => kind,
+                Artwork::Body(kind, _) | Artwork::Prop(Some(kind)) => kind,
                 Artwork::Prop(None) => Character::default(),
             },
             key.pose,
             key.blend,
             canvas,
+            matches!(key.art, Artwork::Body(_, true)),
         );
         Ok(layer)
     }
@@ -129,23 +131,149 @@ impl Layer {
 
 /// Буфер GDI и отдельные слои для тела и реквизита.
 pub(super) struct Surface {
-    dc: HDC,
-    bitmap: HBITMAP,
-    previous: HGDIOBJ,
-    bits: NonNull<u8>,
+    output: Bitmap,
     character: Character,
+    festive: bool,
     body: Option<Layer>,
     prop: Option<Layer>,
 }
 
 impl Surface {
     /// Создаёт буфер вывода и откладывает растеризацию до первого показа.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку создания контекста GDI или битмапа вывода.
     pub(super) fn new() -> io::Result<Self> {
+        Ok(Self {
+            output: Bitmap::new(MAX_WIDTH, MAX_HEIGHT)?,
+            character: Character::default(),
+            festive: false,
+            body: None,
+            prop: None,
+        })
+    }
+
+    /// Меняет оформление следующего кадра без изменения положения или фазы.
+    pub(super) fn set_character(&mut self, character: Character) {
+        self.character = character;
+    }
+
+    /// Обновляет ключ отрисовки шапки без изменения позы и размеров холста.
+    pub(super) fn set_festive(&mut self, festive: bool) {
+        self.festive = festive;
+    }
+
+    fn body(&self, frame: Frame) -> Key {
+        Key {
+            pose: frame.pose,
+            blend: frame.blend,
+            size: frame.size,
+            art: Artwork::Body(self.character, self.festive),
+        }
+    }
+
+    /// Показывает заданный кадр в окне с учётом позиции и прозрачности.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку растеризации или передачи кадра многослойному окну.
+    pub(super) fn show(&mut self, hwnd: HWND, frame: Frame) -> io::Result<()> {
+        self.paint(hwnd, self.body(frame), frame.draw_origin(), frame.mirrored)
+    }
+
+    /// Возвращает экранные границы видимых пикселей тела с учётом масштаба и отражения.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку подготовки пикселей тела при недопустимом размере холста.
+    pub(super) fn visible_bounds(&mut self, frame: Frame) -> io::Result<RECT> {
+        let key = self.body(frame);
+        let layer = Layer::render(&mut self.body, key)?;
+        let [mut left, top, mut right, bottom] = layer.visible_bounds();
+        if frame.mirrored {
+            let width = layer.pixels.width() as usize;
+            (left, right) = (width - right, width - left);
+        }
+        let origin = frame.draw_origin();
+        Ok(RECT {
+            left: origin.x + left as i32,
+            top: origin.y + top as i32,
+            right: origin.x + right as i32,
+            bottom: origin.y + bottom as i32,
+        })
+    }
+
+    /// Возвращает оформление для предметов, меняющихся при выборе питомца.
+    pub(super) fn prop_character(&self, pose: Pose) -> Option<Character> {
+        matches!(
+            pose,
+            Pose::FoodFxTreat | Pose::MealFxWhole | Pose::MealFxBitten
+        )
+        .then_some(self.character)
+    }
+
+    /// Показывает отдельный реквизит с собственной точкой привязки.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку растеризации или вывода слоя реквизита.
+    pub(super) fn show_prop(&mut self, hwnd: HWND, prop: Prop) -> io::Result<()> {
+        let [width, _, mut x, y] = ASSET_CANVASES[prop.pose.asset_index()];
+        if prop.mirrored {
+            x = width - 1 - x;
+        }
+        let origin = Point::new(
+            prop.anchor.x - prop.size.scale(x),
+            prop.anchor.y - prop.size.scale(y),
+        );
+        let key = Key {
+            pose: prop.pose,
+            blend: None,
+            size: prop.size,
+            art: Artwork::Prop(self.prop_character(prop.pose)),
+        };
+        self.paint(hwnd, key, origin, prop.mirrored)
+    }
+
+    fn paint(&mut self, hwnd: HWND, key: Key, position: Point, mirrored: bool) -> io::Result<()> {
+        let slot = match key.art {
+            Artwork::Body(..) => &mut self.body,
+            Artwork::Prop(_) => &mut self.prop,
+        };
+        let pixels = &Layer::render(slot, key)?.pixels;
+        self.output.show(hwnd, pixels, position, mirrored, 255)
+    }
+}
+
+/// Повторно используемый DIB и его контекст вывода для многослойного окна.
+pub(super) struct Bitmap {
+    dc: HDC,
+    bitmap: HBITMAP,
+    previous: HGDIOBJ,
+    bits: NonNull<u8>,
+    width: usize,
+    height: usize,
+}
+
+impl Bitmap {
+    /// Создаёт буфер с верхней строкой в начале памяти.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку размера, создания или выбора битмапа.
+    pub(super) fn new(width: i32, height: i32) -> io::Result<Self> {
+        if width <= 0
+            || height <= 0
+            || i64::from(width) * i64::from(height) > i64::from(i32::MAX) / 4
+        {
+            return Err(io::Error::other(resource!(ERROR_FRAME_SIZE)));
+        }
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: MAX_WIDTH,
-                biHeight: -MAX_HEIGHT,
+                biWidth: width,
+                biHeight: -height,
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB,
@@ -160,7 +288,7 @@ impl Surface {
         }
 
         let mut bits = null_mut();
-        // SAFETY: BITMAPINFO задаёт буфер максимального размера, bits доступен для записи.
+        // SAFETY: BITMAPINFO задаёт буфер размера width × height, bits доступен для записи.
         let bitmap =
             unsafe { CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0) };
         let Some(bits) = NonNull::new(bits.cast()).filter(|_| !bitmap.is_null()) else {
@@ -190,83 +318,27 @@ impl Surface {
             bitmap,
             previous,
             bits,
-            character: Character::default(),
-            body: None,
-            prop: None,
+            width: width as usize,
+            height: height as usize,
         })
     }
 
-    /// Меняет оформление следующего кадра без изменения положения или фазы.
-    pub(super) fn set_character(&mut self, character: Character) {
-        self.character = character;
-    }
-
-    fn body(&self, frame: Frame) -> Key {
-        Key {
-            pose: frame.pose,
-            blend: frame.blend,
-            size: frame.size,
-            art: Artwork::Body(self.character),
+    /// Переводит каналы в BGRA и передаёт кадр с общей прозрачностью в Win32.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку при выходе за границы DIB или отказе вывода слоя.
+    pub(super) fn show(
+        &mut self,
+        hwnd: HWND,
+        pixels: &Pixmap,
+        position: Point,
+        mirrored: bool,
+        opacity: u8,
+    ) -> io::Result<()> {
+        if pixels.width() as usize > self.width || pixels.height() as usize > self.height {
+            return Err(io::Error::other(resource!(ERROR_FRAME_SIZE)));
         }
-    }
-
-    /// Показывает заданный кадр в окне с учётом позиции и прозрачности.
-    pub(super) fn show(&mut self, hwnd: HWND, frame: Frame) -> io::Result<()> {
-        self.paint(hwnd, self.body(frame), frame.draw_origin(), frame.mirrored)
-    }
-
-    /// Возвращает экранные границы видимых пикселей тела с учётом масштаба и отражения.
-    pub(super) fn visible_bounds(&mut self, frame: Frame) -> io::Result<RECT> {
-        let key = self.body(frame);
-        let layer = Layer::render(&mut self.body, key)?;
-        let [mut left, top, mut right, bottom] = layer.visible_bounds();
-        if frame.mirrored {
-            let width = layer.pixels.width() as usize;
-            (left, right) = (width - right, width - left);
-        }
-        let origin = frame.draw_origin();
-        Ok(RECT {
-            left: origin.x + left as i32,
-            top: origin.y + top as i32,
-            right: origin.x + right as i32,
-            bottom: origin.y + bottom as i32,
-        })
-    }
-
-    /// Возвращает оформление для предметов, меняющихся при выборе питомца.
-    pub(super) fn prop_character(&self, pose: Pose) -> Option<Character> {
-        matches!(
-            pose,
-            Pose::FoodFxTreat | Pose::MealFxWhole | Pose::MealFxBitten
-        )
-        .then_some(self.character)
-    }
-
-    /// Показывает отдельный реквизит с собственной точкой привязки.
-    pub(super) fn show_prop(&mut self, hwnd: HWND, prop: Prop) -> io::Result<()> {
-        let [width, _, mut x, y] = ASSET_CANVASES[prop.pose.asset_index()];
-        if prop.mirrored {
-            x = width - 1 - x;
-        }
-        let origin = Point::new(
-            prop.anchor.x - prop.size.scale(x),
-            prop.anchor.y - prop.size.scale(y),
-        );
-        let key = Key {
-            pose: prop.pose,
-            blend: None,
-            size: prop.size,
-            art: Artwork::Prop(self.prop_character(prop.pose)),
-        };
-        self.paint(hwnd, key, origin, prop.mirrored)
-    }
-
-    fn paint(&mut self, hwnd: HWND, key: Key, position: Point, mirrored: bool) -> io::Result<()> {
-        let slot = match key.art {
-            Artwork::Body(_) => &mut self.body,
-            Artwork::Prop(_) => &mut self.prop,
-        };
-        let pixels = &Layer::render(slot, key)?.pixels;
         let origin = POINT {
             x: position.x,
             y: position.y,
@@ -279,17 +351,15 @@ impl Surface {
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
-            SourceConstantAlpha: u8::MAX,
+            SourceConstantAlpha: opacity,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
-        // SAFETY: DIB принадлежит self и содержит MAX_WIDTH × MAX_HEIGHT пикселей BGRA.
+        // SAFETY: DIB принадлежит self и содержит width × height пикселей BGRA.
         // Срез больше не используется, когда UpdateLayeredWindow синхронно читает битмап.
         unsafe {
-            let target = std::slice::from_raw_parts_mut(
-                self.bits.as_ptr(),
-                (MAX_WIDTH * MAX_HEIGHT * 4) as usize,
-            );
-            copy_bgra(pixels, target, mirrored);
+            let target =
+                std::slice::from_raw_parts_mut(self.bits.as_ptr(), self.width * self.height * 4);
+            copy_bgra(pixels, target, self.width, mirrored);
             if UpdateLayeredWindow(
                 hwnd,
                 null_mut(),
@@ -309,7 +379,7 @@ impl Surface {
     }
 }
 
-impl Drop for Surface {
+impl Drop for Bitmap {
     fn drop(&mut self) {
         // SAFETY: Восстанавливаем прежний объект DC перед освобождением собственного битмапа.
         unsafe {
@@ -320,16 +390,23 @@ impl Drop for Surface {
     }
 }
 
-fn copy_bgra(pixels: &Pixmap, target: &mut [u8], mirrored: bool) {
+fn copy_bgra(pixels: &Pixmap, target: &mut [u8], stride: usize, mirrored: bool) {
     let width = pixels.width() as usize;
     for (row, out) in pixels
         .data()
         .chunks_exact(width * 4)
-        .zip(target.as_chunks_mut::<{ MAX_WIDTH as usize * 4 }>().0)
+        .zip(target.chunks_exact_mut(stride * 4))
     {
-        for (i, &[r, g, b, a]) in row.as_chunks::<4>().0.iter().enumerate() {
-            let x = if mirrored { width - 1 - i } else { i };
-            out[x * 4..x * 4 + 4].copy_from_slice(&[b, g, r, a]);
+        let pixels = row.as_chunks::<4>().0;
+        let output = out.as_chunks_mut::<4>().0;
+        if mirrored {
+            for (&[r, g, b, a], dest) in pixels.iter().rev().zip(output) {
+                *dest = [b, g, r, a];
+            }
+        } else {
+            for (&[r, g, b, a], dest) in pixels.iter().zip(output) {
+                *dest = [b, g, r, a];
+            }
         }
     }
 }
@@ -400,7 +477,7 @@ mod tests {
     #[test]
     fn sloth_ears_follow_the_sides_below_a_continuous_crown() {
         let mut pixels = Pixmap::new(WIDTH as u32, HEIGHT as u32).unwrap();
-        thumbnail(&mut pixels, Character::Sloth);
+        thumbnail(&mut pixels, Character::Sloth, false);
         // Верх головы плавно расширяется до ушей, которые выступают только по бокам.
         let (rows, _) = pixels.pixels().as_chunks::<{ WIDTH as usize }>();
         let mut widths = Vec::new();
@@ -428,7 +505,7 @@ mod tests {
             let mut silhouettes = std::collections::HashSet::new();
             for character in Character::ALL {
                 let mut pixels = Pixmap::new(size.scale(32) as u32, size.scale(32) as u32).unwrap();
-                plush::draw(&mut pixels, character, pose, None, canvas);
+                plush::draw(&mut pixels, character, pose, None, canvas, false);
                 let center = size.scale(16) as u32;
                 assert!(pixels.pixel(center, center).unwrap().alpha() > 0);
                 assert_eq!(pixels.pixel(0, 0).unwrap().alpha(), 0);
@@ -499,6 +576,50 @@ mod tests {
     }
 
     #[test]
+    fn every_body_key_keeps_a_visible_hat_above_the_face_without_clipping_at_display_scales() {
+        for percent in [20, 100, 200] {
+            let size = Size::from_percent(percent);
+            let mut image = Pixmap::new(size.width() as u32, size.height() as u32).unwrap();
+            for &pose in BODY_POSES {
+                for kind in Character::ALL {
+                    plush::draw(
+                        &mut image,
+                        kind,
+                        pose,
+                        None,
+                        ASSET_CANVASES[pose.asset_index()],
+                        true,
+                    );
+                    let w = image.width() as usize;
+                    let rows = image.data().chunks_exact(w * 4);
+                    assert!(
+                        rows.clone().next().unwrap().iter().all(|&v| v == 0),
+                        "{kind:?} {pose:?} {percent}%"
+                    );
+                    let mut area = 0;
+                    for row in rows.take(size.scale(87) as usize) {
+                        for (x, &[r, g, b, a]) in row.as_chunks::<4>().0.iter().enumerate() {
+                            assert!(r <= a && g <= a && b <= a);
+                            if a > 100
+                                && r > g.saturating_add(85)
+                                && r > b.saturating_add(68)
+                                && b >= g
+                            {
+                                assert!(x > 0 && x < w - 1);
+                                area += 1;
+                            }
+                        }
+                    }
+                    assert!(
+                        area > size.scale(16).pow(2),
+                        "{kind:?} {pose:?} {percent}% area {area}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_first_bite_removes_only_the_near_part_of_each_serving() {
         // Окно порции и тело масштабируются раздельно. Сравниваем экранные точки.
         for percent in [20, 100, 200] {
@@ -508,7 +629,7 @@ mod tests {
                     let canvas = ASSET_CANVASES[pose.asset_index()];
                     let [w, h, x, y] = canvas.map(|v| size.scale(v));
                     let mut pixels = Pixmap::new(w as u32, h as u32).unwrap();
-                    plush::draw(&mut pixels, kind, pose, None, canvas);
+                    plush::draw(&mut pixels, kind, pose, None, canvas, false);
                     let covered = |mouth_x, mouth_y| {
                         let px = x + size.scale(mouth_x) - size.scale(104);
                         let py = y + size.scale(mouth_y) - size.scale(130);
@@ -569,7 +690,7 @@ mod tests {
                 let mut pixels =
                     Pixmap::new(size.scale(canvas[0]) as u32, size.scale(canvas[1]) as u32)
                         .unwrap();
-                plush::draw(&mut pixels, Character::default(), pose, None, canvas);
+                plush::draw(&mut pixels, Character::default(), pose, None, canvas, false);
                 let alpha = |x, y| {
                     pixels
                         .pixel(size.scale(x) as u32, size.scale(y) as u32)
@@ -589,9 +710,9 @@ mod tests {
             .data_mut()
             .copy_from_slice(&[123, 64, 0, 128, 0, 30, 204, 255]);
         let mut target = [0; MAX_WIDTH as usize * 4];
-        copy_bgra(&pixels, &mut target, true);
+        copy_bgra(&pixels, &mut target, MAX_WIDTH as usize, true);
         assert_eq!(target[..8], [204, 30, 0, 255, 0, 64, 123, 128]);
-        copy_bgra(&pixels, &mut target, false);
+        copy_bgra(&pixels, &mut target, MAX_WIDTH as usize, false);
         assert_eq!(target[..8], [0, 64, 123, 128, 204, 30, 0, 255]);
     }
 }

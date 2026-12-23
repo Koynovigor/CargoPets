@@ -149,11 +149,6 @@ fn an_eye_reminder_expires_without_a_frame_timer() {
     let speaking = pet.view(deadline);
     let expires = at(1_212_000);
     assert_eq!(speaking.speech, Some((Speech::RestEyes, expires)));
-    assert!(
-        speaking
-            .speech
-            .is_some_and(|(speech, _)| !speech.text().is_empty())
-    );
     assert!(!speaking.needs_timer);
     assert_eq!(pet.wake_at(), Some(expires));
     assert!(pet.view(expires - at(1)).speech.is_some());

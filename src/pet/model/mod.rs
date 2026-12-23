@@ -3,6 +3,7 @@ mod play;
 mod pointer;
 mod presentation;
 mod reactions;
+mod winter;
 
 use std::time::Duration;
 
@@ -70,6 +71,7 @@ pub(crate) struct Pet {
     food_random: Random,
     reaction_random: Random,
     routine: Routine,
+    winter: winter::Winter,
     menu_open: bool,
     affection: Affection,
     support: Option<WindowSupport>,
@@ -107,6 +109,7 @@ impl Pet {
             food_random: Random::new(seed),
             reaction_random: Random::new(seed),
             routine: Routine::default(),
+            winter: winter::Winter::new(seed),
             menu_open: false,
             affection: Affection::default(),
             support: None,
@@ -121,8 +124,10 @@ impl Pet {
     pub(crate) fn update(&mut self, action: Action, now: Duration) {
         if matches!(action, Action::UserInput) {
             self.routine.input(now);
+            self.winter.input(now);
             return;
         }
+        self.prepare_winter(&action, now);
         if let Action::MenuOpen(open) = action {
             self.menu_open = open;
             self.sync_reactions(now);
@@ -137,6 +142,7 @@ impl Pet {
                 | Action::Command(_)
         ) {
             self.routine.input(now);
+            self.winter.input(now);
         }
         self.affection.advance(now);
         if matches!(self.motion, Motion::Stroking(stroking) if stroking.ends_at() <= now) {
@@ -147,7 +153,8 @@ impl Pet {
         match action {
             Action::Press(cursor) => self.press(cursor, now),
             Action::Move(cursor) => self.move_pointer(cursor, now),
-            Action::Hover(cursor) => self.hover(cursor, now),
+            Action::Hover(cursor) if !self.winter.playing() => self.hover(cursor, now),
+            Action::Hover(_) | Action::SetSeason(_) | Action::EndScene => {}
             Action::Leave => self.stroke = None,
             Action::Release(cursor) => self.release(cursor, now),
             Action::Cancel => {
@@ -160,52 +167,10 @@ impl Pet {
             }
             Action::SetReminder(kind, settings) => self.routine.set_reminder(kind, settings, now),
             Action::SetInactivityPause(timeout) => self.routine.set_inactivity_pause(timeout, now),
-            Action::SetVisible(visible) => {
-                self.restore_stretch = visible && (!self.visible || self.restore_stretch);
-                self.visible = visible;
-                if !visible {
-                    self.press = None;
-                    self.stroke = None;
-                    self.jump_pending = false;
-                    self.motion = Motion::Resting;
-                    self.food = None;
-                    self.support = None;
-                    self.affection.interrupt(true);
-                }
-            }
+            Action::SetVisible(visible) => self.set_visible(visible),
             Action::SetDesktop(desktop) => self.set_desktop(desktop, now),
             Action::UsagePaused(paused) => self.routine.set_paused(paused, now),
-            Action::Command(command @ (PetCommand::Sleep | PetCommand::Feed))
-                if self.visible
-                    && self.press.is_none()
-                    && !matches!(self.motion, Motion::Falling(..) | Motion::Jump(_)) =>
-            {
-                self.stroke = None;
-                self.affection.interrupt(true);
-                self.food = None;
-                self.motion = match command {
-                    PetCommand::Feed => {
-                        let care = Feeding::new(now);
-                        self.affection.after(care.ends_at());
-                        Motion::Feeding(care)
-                    }
-                    _ => Motion::Sleeping(Animation::new(now, animation::SLEEP_ENTER)),
-                };
-            }
-            Action::Command(PetCommand::WindowJump) => self.jump_pending = self.visible,
-            Action::Command(PetCommand::FoodHunt) => {
-                let mut random = self.food_random;
-                let seed = random.next();
-                if let Some(site) = self.choose_food(now, seed) {
-                    self.food_random = random;
-                    self.stroke = None;
-                    self.affection.interrupt(true);
-                    self.restore_stretch = false;
-                    self.motion = Motion::Resting;
-                    self.food = Some(FoodRun::new(site));
-                }
-            }
-            Action::Command(_) => {}
+            Action::Command(command) => self.command(command, now),
             Action::Tick | Action::UserInput | Action::MenuOpen(_) => {}
         }
         self.apply_gravity(now);
@@ -221,12 +186,57 @@ impl Pet {
 
     /// Возвращает ближайший срок некадрового события от той же точки отсчёта.
     pub(crate) fn wake_at(&self) -> Option<Duration> {
-        self.routine.wake_at(self.visible)
+        self.routine
+            .wake_at(self.visible && !self.winter.playing())
+            .into_iter()
+            .chain(self.winter.deadline(
+                self.visible && !self.menu_open && !matches!(self.motion, Motion::Sleeping(_)),
+            ))
+            .min()
     }
 
-    /// Проверяет, можно ли сейчас начать поиск угощения на доступной опоре.
-    pub(crate) fn can_hunt_food(&self, now: Duration) -> bool {
-        let mut random = self.food_random;
-        self.choose_food(now, random.next()).is_some()
+    fn set_visible(&mut self, visible: bool) {
+        self.restore_stretch = visible && (!self.visible || self.restore_stretch);
+        self.visible = visible;
+        if !visible {
+            self.press = None;
+            self.stroke = None;
+            self.jump_pending = false;
+            self.motion = Motion::Resting;
+            self.food = None;
+            self.support = None;
+            self.affection.interrupt(true);
+        }
+    }
+
+    fn command(&mut self, command: PetCommand, now: Duration) {
+        match command {
+            PetCommand::Sleep | PetCommand::Feed => {
+                if !self.can_start_ground_action() {
+                    return;
+                }
+                self.stroke = None;
+                self.affection.interrupt(true);
+                self.food = None;
+                self.motion = if command == PetCommand::Feed {
+                    let care = Feeding::new(now);
+                    self.affection.after(care.ends_at());
+                    Motion::Feeding(care)
+                } else {
+                    Motion::Sleeping(Animation::new(now, animation::SLEEP_ENTER))
+                };
+            }
+            PetCommand::WindowJump => self.jump_pending = self.visible,
+            PetCommand::FoodHunt => self.start_food_hunt(),
+            PetCommand::Gift | PetCommand::Snowfall | PetCommand::Celebrate => {
+                self.start_winter(command, now)
+            }
+        }
+    }
+
+    fn can_start_ground_action(&self) -> bool {
+        self.visible
+            && self.press.is_none()
+            && !matches!(self.motion, Motion::Falling(..) | Motion::Jump(_))
     }
 }

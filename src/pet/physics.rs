@@ -134,6 +134,21 @@ impl Ledge {
     }
 }
 
+/// Физический экран и отрезок нижней опоры в глобальных координатах.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Screen {
+    /// Верхний левый угол монитора.
+    pub(crate) origin: Point,
+    /// Исключённый нижний правый угол.
+    pub(crate) end: Point,
+    /// Начало рабочей области по горизонтали.
+    pub(crate) left: i32,
+    /// Правая граница рабочей области.
+    pub(crate) right: i32,
+    /// Верх панели задач или низ рабочей области.
+    pub(crate) floor: i32,
+}
+
 /// Физические границы монитора, рабочая область и высота нижней опоры.
 #[derive(Clone, Copy)]
 pub(crate) struct Monitor {
@@ -144,6 +159,16 @@ pub(crate) struct Monitor {
 }
 
 impl Monitor {
+    fn screen(self) -> Screen {
+        Screen {
+            origin: self.top_left,
+            end: self.bottom_right,
+            left: self.work.0.x,
+            right: self.work.1.x,
+            floor: self.floor_y,
+        }
+    }
+
     /// Создаёт монитор с рабочим прямоугольником от физических границ до нижней опоры.
     pub(crate) const fn new(top_left: Point, bottom_right: Point, floor_y: i32) -> Self {
         Self {
@@ -598,6 +623,16 @@ impl Desktop {
         self.monitor_at(feet).floor_y
     }
 
+    /// Возвращает площадку ближайшего монитора для постановки у нижней опоры.
+    pub(super) fn screen(&self, feet: Point) -> Screen {
+        self.monitor_at(feet).screen()
+    }
+
+    /// Перечисляет физические экраны вместе с нижними опорами.
+    pub(super) fn screens(&self) -> impl Iterator<Item = Screen> + '_ {
+        self.monitors().map(Monitor::screen)
+    }
+
     fn monitor_at(&self, feet: Point) -> Monitor {
         self.monitors()
             // На стыке мониторов сохраняем опору, если лапы уже на её высоте.
@@ -611,6 +646,7 @@ impl Desktop {
 }
 
 /// Проверенная точка контакта и параметры пути к ней из текущего снимка рабочего стола.
+#[derive(Clone, Copy)]
 pub(super) struct JumpTarget {
     /// Окно и положение лап в открытом участке.
     pub(super) support: WindowSupport,

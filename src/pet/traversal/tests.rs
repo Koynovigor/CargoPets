@@ -32,31 +32,23 @@ fn a_food_route_crosses_an_intermediate_window_and_walks_the_last_span() {
     ]);
     let from = site(&desktop, 200, 500);
     let goal = site(&desktop, 1190, 500);
-    let Some(FoodStep::Jump(mut first)) =
-        plan_food_route(&desktop, from, goal, Size::NORMAL, Duration::ZERO)
-    else {
+    let Some(FoodStep::Jump(target)) = plan_food_route(&desktop, from, goal, Size::NORMAL) else {
         panic!("the route should jump via the intermediate window");
     };
+    let mut first = Jump::for_food(from.position, target, Size::NORMAL, Duration::ZERO).unwrap();
     let contact = first.advance(&desktop, Duration::from_secs(8)).unwrap().0;
     assert_eq!(contact, Point::new(652, 500));
 
     let middle = site(&desktop, contact.x, contact.y);
     let start = Duration::from_secs(8);
-    let Some(FoodStep::Jump(mut second)) =
-        plan_food_route(&desktop, middle, goal, Size::NORMAL, start)
-    else {
+    let Some(FoodStep::Jump(target)) = plan_food_route(&desktop, middle, goal, Size::NORMAL) else {
         panic!("the route should continue to the goal window");
     };
+    let mut second = Jump::for_food(middle.position, target, Size::NORMAL, start).unwrap();
     let contact = second.advance(&desktop, Duration::from_secs(16)).unwrap().0;
     assert_eq!(contact, Point::new(1162, 500));
     let adjacent = site(&desktop, contact.x, contact.y);
-    let Some(FoodStep::Walk(foot)) = plan_food_route(
-        &desktop,
-        adjacent,
-        goal,
-        Size::NORMAL,
-        Duration::from_secs(16),
-    ) else {
+    let Some(FoodStep::Walk(foot)) = plan_food_route(&desktop, adjacent, goal, Size::NORMAL) else {
         panic!("the food lies on the same contiguous span");
     };
     assert_eq!(foot, Point::new(1190, 500));
@@ -67,7 +59,7 @@ fn a_missing_intermediate_window_disconnects_the_food_route() {
     let desktop = layout(vec![window(1, 100, 240, 500), window(3, 1130, 1260, 500)]);
     let from = site(&desktop, 200, 500);
     let goal = site(&desktop, 1190, 500);
-    assert!(plan_food_route(&desktop, from, goal, Size::NORMAL, Duration::ZERO).is_none());
+    assert!(plan_food_route(&desktop, from, goal, Size::NORMAL).is_none());
 }
 
 #[test]
@@ -79,11 +71,10 @@ fn a_recomputed_food_route_uses_a_different_intermediate_window() {
     ]);
     let from = site(&desktop, 200, 500);
     let goal = site(&desktop, 1190, 500);
-    let Some(FoodStep::Jump(mut first)) =
-        plan_food_route(&desktop, from, goal, Size::NORMAL, Duration::ZERO)
-    else {
+    let Some(FoodStep::Jump(target)) = plan_food_route(&desktop, from, goal, Size::NORMAL) else {
         panic!("the route should use the visible replacement connection");
     };
+    let mut first = Jump::for_food(from.position, target, Size::NORMAL, Duration::ZERO).unwrap();
     assert_eq!(
         first.advance(&desktop, Duration::from_secs(8)).unwrap().0,
         Point::new(582, 430)
@@ -96,7 +87,7 @@ fn a_replaced_window_does_not_inherit_the_food_at_its_screen_coordinates() {
     let goal = site(&previous, 350, 480);
     let current = layout(vec![window(1, 100, 240, 500), window(3, 300, 450, 480)]);
     let from = site(&current, 200, 500);
-    assert!(plan_food_route(&current, from, goal, Size::NORMAL, Duration::ZERO).is_none());
+    assert!(plan_food_route(&current, from, goal, Size::NORMAL).is_none());
 }
 
 #[test]
@@ -107,13 +98,13 @@ fn a_seed_can_select_the_end_of_a_window_chain_or_a_spot_on_current_support() {
         window(3, 1130, 1260, 500),
     ]);
     let from = site(&desktop, 200, 500);
-    let seeded = random_food_site(&desktop, from, Size::NORMAL, Duration::ZERO, 1).unwrap();
+    let seeded = random_food_site(&desktop, from, Size::NORMAL, 1).unwrap();
     assert_eq!(seeded.support.unwrap().id, WindowId::new(3));
     assert_eq!(seeded.position.y, 500);
     assert!((1162..1228).contains(&seeded.position.x));
 
     let isolated = layout(vec![window(1, 100, 240, 500)]);
-    let fallback = random_food_site(&isolated, from, Size::NORMAL, Duration::ZERO, 0).unwrap();
+    let fallback = random_food_site(&isolated, from, Size::NORMAL, 0).unwrap();
     assert_eq!(fallback.support.unwrap().id, WindowId::new(1));
     assert_eq!(fallback.position, Point::new(132, 500));
 }
@@ -122,8 +113,7 @@ fn a_seed_can_select_the_end_of_a_window_chain_or_a_spot_on_current_support() {
 fn a_single_reachable_window_gets_different_seeded_food_columns() {
     let desktop = layout(vec![window(1, 100, 240, 500), window(2, 620, 760, 500)]);
     let from = site(&desktop, 200, 500);
-    let choose =
-        |entropy| random_food_site(&desktop, from, Size::NORMAL, Duration::ZERO, entropy).unwrap();
+    let choose = |entropy| random_food_site(&desktop, from, Size::NORMAL, entropy).unwrap();
     let a = choose(1 << 32);
     let b = choose(7 << 32);
     for selected in [a, b] {
@@ -157,19 +147,13 @@ fn a_food_route_walks_to_a_physical_corner_before_stepping_off() {
     let desktop = layout(vec![window(1, 100, 300, 450)]);
     let from = site(&desktop, 170, 450);
     let goal = site(&desktop, 330, 1000);
-    let Some(FoodStep::Walk(edge)) =
-        plan_food_route(&desktop, from, goal, Size::NORMAL, Duration::ZERO)
-    else {
+    let Some(FoodStep::Walk(edge)) = plan_food_route(&desktop, from, goal, Size::NORMAL) else {
         panic!("the route should walk to an exposed physical corner");
     };
     assert_eq!(edge, Point::new(100, 450));
-    let Some(FoodStep::Drop(off)) = plan_food_route(
-        &desktop,
-        site(&desktop, edge.x, edge.y),
-        goal,
-        Size::NORMAL,
-        Duration::ZERO,
-    ) else {
+    let Some(FoodStep::Drop(off)) =
+        plan_food_route(&desktop, site(&desktop, edge.x, edge.y), goal, Size::NORMAL)
+    else {
         panic!("the route should step off the corner into gravity");
     };
     assert_eq!(off, Point::new(99, 450));
@@ -181,9 +165,7 @@ fn a_food_route_steps_off_the_corner_it_has_already_reached() {
     let desktop = layout(vec![window(1, 100, 300, 450)]);
     let from = site(&desktop, 299, 450);
     let goal = site(&desktop, 330, 1000);
-    let Some(FoodStep::Drop(off)) =
-        plan_food_route(&desktop, from, goal, Size::NORMAL, Duration::ZERO)
-    else {
+    let Some(FoodStep::Drop(off)) = plan_food_route(&desktop, from, goal, Size::NORMAL) else {
         panic!("the adjacent physical edge is already reachable");
     };
     assert_eq!(off, Point::new(300, 450));
@@ -194,21 +176,16 @@ fn a_food_route_can_walk_the_floor_to_make_a_distant_window_jump_reachable() {
     let desktop = layout(vec![window(1, 1100, 1300, 700)]);
     let from = site(&desktop, 100, 1000);
     let goal = site(&desktop, 1160, 700);
-    let Some(FoodStep::Walk(to)) =
-        plan_food_route(&desktop, from, goal, Size::NORMAL, Duration::ZERO)
-    else {
+    let Some(FoodStep::Walk(to)) = plan_food_route(&desktop, from, goal, Size::NORMAL) else {
         panic!("the route should walk before jumping from the floor");
     };
     assert_eq!(to, Point::new(1132, 1000));
-    let Some(FoodStep::Jump(mut jump)) = plan_food_route(
-        &desktop,
-        site(&desktop, to.x, to.y),
-        goal,
-        Size::NORMAL,
-        Duration::ZERO,
-    ) else {
+    let Some(FoodStep::Jump(target)) =
+        plan_food_route(&desktop, site(&desktop, to.x, to.y), goal, Size::NORMAL)
+    else {
         panic!("the jump is doable from underneath the window");
     };
+    let mut jump = Jump::for_food(to, target, Size::NORMAL, Duration::ZERO).unwrap();
     assert_eq!(
         jump.advance(&desktop, Duration::from_secs(3)).unwrap().0,
         Point::new(1132, 700)
@@ -453,16 +430,15 @@ fn random_window_choice_accepts_floor_takeoff_and_counts_split_spans_once() {
         window(4, 420, 560, 900),
     ]);
     let from = site(&desktop, 200, 1000);
-    let choose =
-        |entropy| random_food_site(&desktop, from, Size::NORMAL, Duration::ZERO, entropy).unwrap();
+    let choose = |entropy| random_food_site(&desktop, from, Size::NORMAL, entropy).unwrap();
     assert_eq!(choose(0).support.unwrap().id, WindowId::new(2));
     assert_eq!(choose(1).support.unwrap().id, WindowId::new(4));
     assert_eq!(choose(2).support.unwrap().id, WindowId::new(2));
-    let Some(FoodStep::Jump(mut jump)) =
-        plan_food_route(&desktop, from, choose(1), Size::NORMAL, Duration::ZERO)
+    let Some(FoodStep::Jump(target)) = plan_food_route(&desktop, from, choose(1), Size::NORMAL)
     else {
         panic!("chosen window is reachable from the floor");
     };
+    let mut jump = Jump::for_food(from.position, target, Size::NORMAL, Duration::ZERO).unwrap();
     let contact = jump.advance(&desktop, Duration::from_secs(2)).unwrap().0;
     assert_eq!(contact, Point::new(452, 900));
 }
@@ -476,11 +452,10 @@ fn a_selected_window_is_replanned_without_switching_to_a_closer_window() {
     ]);
     let from = site(&desktop, 200, 550);
     let goal = site(&desktop, 550, 550);
-    let Some(FoodStep::Jump(mut jump)) =
-        plan_food_route(&desktop, from, goal, Size::NORMAL, Duration::ZERO)
-    else {
+    let Some(FoodStep::Jump(target)) = plan_food_route(&desktop, from, goal, Size::NORMAL) else {
         panic!("chosen window is reachable from the current ledge");
     };
+    let mut jump = Jump::for_food(from.position, target, Size::NORMAL, Duration::ZERO).unwrap();
     let moved = layout(vec![
         window(1, 100, 240, 550),
         window(2, 300, 440, 550),
@@ -489,11 +464,9 @@ fn a_selected_window_is_replanned_without_switching_to_a_closer_window() {
     jump = jump
         .replan(&moved, from.support.unwrap(), Size::NORMAL, Duration::ZERO)
         .unwrap();
-    assert_eq!(jump.destination().id, WindowId::new(3));
-    assert_eq!(
-        jump.advance(&moved, Duration::from_secs(2)).unwrap().0,
-        Point::new(582, 530)
-    );
+    let contact = jump.advance(&moved, Duration::from_secs(2)).unwrap().0;
+    assert_eq!(moved.support_at(contact).unwrap().id, WindowId::new(3));
+    assert_eq!(contact, Point::new(582, 530));
     let removed = layout(vec![window(1, 100, 240, 550), window(2, 300, 440, 550)]);
     assert!(
         jump.replan(

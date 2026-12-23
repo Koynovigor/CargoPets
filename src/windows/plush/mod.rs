@@ -1,9 +1,12 @@
 //! Векторные слои в логических координатах каталога.
 mod features;
 mod food;
+mod hat;
 mod props;
 mod rig;
 mod sketch;
+/// Праздничные декорации и групповая сцена.
+pub(super) mod winter;
 
 use crate::pet::Pose;
 use rig::Rig;
@@ -180,14 +183,18 @@ impl Canvas<'_> {
         }
     }
 
-    fn plush(&mut self, path: &Path, light: u32, shadow: u32, edge: u32) {
+    fn shade(&mut self, path: &Path, light: u32, shadow: u32, highlight_radius: f32) {
         self.gradient(
             path,
             vec![
-                GradientStop::new(0.12, color(light, 255)),
+                GradientStop::new(highlight_radius, color(light, 255)),
                 GradientStop::new(1., color(shadow, 255)),
             ],
         );
+    }
+
+    fn plush(&mut self, path: &Path, light: u32, shadow: u32, edge: u32) {
+        self.shade(path, light, shadow, 0.12);
         self.line(path, edge, 1.45);
     }
 
@@ -267,6 +274,7 @@ pub(super) fn draw(
     pose: Pose,
     blend: Option<(Pose, u8)>,
     canvas: [i32; 4],
+    festive: bool,
 ) {
     pixels.fill(Color::TRANSPARENT);
     let transform = Transform::from_scale(
@@ -282,6 +290,11 @@ pub(super) fn draw(
             }
         }
     } else {
-        features::body(&mut layer, character, Rig::sample(pose, blend, character));
+        features::body(
+            &mut layer,
+            character,
+            Rig::sample(pose, blend, character),
+            festive,
+        );
     }
 }

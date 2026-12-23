@@ -231,6 +231,17 @@ def validate_prop_events(clips):
                     )
 
 
+WINTER_TIMES = (
+    "snow_entry_ms", "snow_leg_ms", "snow_catch_delay_ms", "snow_return_ms",
+    "party_entry_ms", "chime_ms", "fireworks_ms",
+)
+WINTER_POINTS = {
+    "hat_px": ("HAT", "Привязка опушки к контуру туловища до преобразования позы."),
+    "heart_px": ("WINTER_HEART", "Привязка сердца над колпаком."),
+    "sleep_px": ("WINTER_SLEEP", "Привязка знака сна сбоку от колпака."),
+}
+
+
 def validate_catalog(catalog):
     require_type(catalog, dict, "")
     require_choice(catalog.get("schema"), (SCHEMA,), "/schema")
@@ -242,6 +253,14 @@ def validate_catalog(catalog):
         catalog_error("invalid_size", "/format/body_canvas_px", "Ожидаются два положительных размера холста.")
     require_canvas_size(canvas, "/format/body_canvas_px")
     require_point(origin, canvas, "/format/body_origin_px")
+    if "winter" in catalog:
+        winter = require_type(catalog["winter"], dict, "/winter")
+        for key in WINTER_POINTS:
+            require_point(winter.get(key), canvas, f"/winter/{key}")
+        for key in WINTER_TIMES:
+            value = winter.get(key)
+            if type(value) is not int or not 0 < value <= MAX_DURATION_MS:
+                catalog_error("invalid_duration", f"/winter/{key}", "Нужна положительная длительность сцены.")
 
     assets = require_type(catalog.get("assets"), dict, "/assets")
     validate_assets(assets, canvas, origin)
@@ -417,6 +436,22 @@ def render_model_rust(catalog, clip_names, variants):
             duration, lift = frame["duration_ms"], frame.get("render_lift_px", 0)
             lines.append(f"    cel(Pose::{variant}, {duration}, {lift}),")
         lines.append("];")
+    if "winter" in catalog:
+        winter = catalog["winter"]
+        for key in WINTER_TIMES:
+            lines += [
+                "",
+                f"/// Длительность этапа `{key}` в миллисекундах.",
+                f"pub(super) const {key.upper()}: u64 = {winter[key]};",
+            ]
+        for key, (name, doc) in WINTER_POINTS.items():
+            x, y = winter[key]
+            visibility = "crate" if name == "HAT" else "super"
+            lines += [
+                "",
+                f"/// {doc}",
+                f"pub({visibility}) const {name}: Point = Point::new({x}, {y});",
+            ]
     lines += render_landmarks(catalog, clip_names, variants)
     return ("\n".join(lines) + "\n").encode("utf-8")
 
@@ -431,6 +466,16 @@ def render_windows_rust(catalog, variants):
         asset = catalog["assets"][name]
         x, y = asset["anchor_px"]
         lines.append(f"    [{asset['width_px']}, {asset['height_px']}, {x}, {y}],")
+    lines.append("];")
+    lines += [
+        "",
+        "#[cfg(test)]",
+        "#[rustfmt::skip]",
+        "const BODY_POSES: &[Pose] = &[",
+    ]
+    for name, variant in variants.items():
+        if catalog["assets"][name]["track"] == "body":
+            lines.append(f"    Pose::{variant},")
     lines.append("];")
     return ("\n".join(lines) + "\n").encode("utf-8")
 

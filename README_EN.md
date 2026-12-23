@@ -90,6 +90,27 @@ Your pet will look for a new route and sniff the treat before taking a bite.
   <img src="docs/previews/hunt.gif" width="576" alt="Eight pets approach their treats, sniff them, and eat them">
 </p>
 
+### New Year
+
+From December 15 through January 15, all eight pets wear festive hats.
+CargoPets uses your computer’s local time.
+Until midnight on January 1, your pet occasionally tells you how long it is until New Year.
+After ten minutes without input, snow falls on all screens and your pet chases snowflakes along the taskbar when free.
+
+The **Actions** menu offers three seasonal commands.
+
+- Choose **Gift** to watch your pet pull a present from under the tree, unwrap it and eat a treat.
+- Choose **Snowfall** to start the snow on all screens and watch your pet chase snowflakes right away.
+- Choose **Happy New Year 2027!** to bring all eight pets together around the tree.
+  They raise their glasses as the clock strikes twelve and fireworks light up the sky.
+  Your desktop and open windows stay visible between the pets and fireworks.
+  The year changes automatically.
+  Press **Esc** to end the celebration and stop the chimes.
+
+The **New Year hats and events** checkbox is selected by default.
+Clear it below the pet thumbnails in the main window to turn off all seasonal features.
+CargoPets remembers your choice for next season.
+
 ## Break reminders
 
 By default, your pet reminds you to rest your eyes **every 20 minutes** and stretch **once an hour**.

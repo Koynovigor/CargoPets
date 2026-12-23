@@ -43,6 +43,10 @@ pub(super) struct Instance(HANDLE);
 
 impl Instance {
     /// Возвращает живой дескриптор, если в текущем сеансе ещё нет экземпляра.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку Win32, если не удалось получить мьютекс сеанса.
     pub(super) fn acquire() -> io::Result<Option<Self>> {
         // SAFETY: Имя статическое, права по умолчанию, начальное владение мьютексом не запрашиваем.
         unsafe {
@@ -72,11 +76,19 @@ impl Drop for Instance {
 }
 
 /// Проверяет, что запись автозапуска текущего пользователя указывает на этот файл.
+///
+/// # Errors
+///
+/// Возвращает ошибку чтения раздела Run или определения пути текущего EXE.
 pub(super) fn is_enabled() -> io::Result<bool> {
     Ok(registration()? != Registration::Other)
 }
 
 /// Обновляет только старую запись автозапуска этой копии после ручной замены EXE.
+///
+/// # Errors
+///
+/// Возвращает ошибку проверки или обновления записи Run, в том числе при превышении предела длины команды.
 pub(super) fn migrate() -> io::Result<()> {
     if registration()? == Registration::Legacy {
         set_enabled(true)?;
@@ -137,6 +149,10 @@ fn registration() -> io::Result<Registration> {
 }
 
 /// Добавляет или удаляет запись автозапуска CargoPets для текущего пользователя.
+///
+/// # Errors
+///
+/// Возвращает ошибку определения пути EXE, превышения 260 кодовых единиц UTF-16 или изменения записи Run.
 pub(super) fn set_enabled(enabled: bool) -> io::Result<()> {
     if enabled {
         let command = command(&std::env::current_exe()?);
@@ -246,7 +262,10 @@ mod tests {
         set_enabled(true).unwrap();
         assert!(is_enabled().unwrap());
         let path = std::env::current_exe().unwrap();
-        assert!(read_run().unwrap() == format!("\"{}\" --autostart", path.display()));
+        assert_eq!(
+            read_run(),
+            Some(format!("\"{}\" --autostart", path.display()))
+        );
         set_enabled(false).unwrap();
         assert_eq!(read_run(), None);
     }
@@ -263,7 +282,7 @@ mod tests {
         ] {
             seed_run(&other);
             migrate().unwrap();
-            assert!(read_run() == Some(other));
+            assert_eq!(read_run(), Some(other));
             assert!(!is_enabled().unwrap());
         }
         for legacy in [quoted.clone(), quoted.to_ascii_uppercase()] {

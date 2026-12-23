@@ -42,9 +42,10 @@ fn checking_food_hunt_availability_preserves_the_next_target() {
         pet.update(Action::Command(PetCommand::FoodHunt), at(100));
         pet.view(at(100)).props[0].expect("reachable treat").anchor
     };
-    let checked = make_pet();
-    assert!(checked.can_hunt_food(at(0)));
-    assert!(checked.can_hunt_food(at(80)));
+    let mut checked = make_pet();
+    assert!(checked.can_hunt_food());
+    checked.update(Action::Tick, at(80));
+    assert!(checked.can_hunt_food());
     assert!(!checked.view(at(80)).needs_timer);
     assert_eq!(first_target(checked), first_target(make_pet()));
 }

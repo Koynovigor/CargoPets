@@ -59,6 +59,10 @@ impl Rig {
             rig.tuck = mix(rig.tuck, from.tuck);
             rig.nod = mix(rig.nod, from.nod);
             rig.blink = mix(rig.blink, from.blink);
+            if matches!(pose, Pose::ToastLeft | Pose::ToastCheer | Pose::ToastRight) {
+                // Короткое моргание в верхней точке кивка.
+                rig.blink = ((rig.blink - 0.49) / 0.4).clamp(0., 1.);
+            }
             rig.smile = mix(rig.smile, from.smile);
             rig.open = mix(rig.open, from.open);
             rig.glance = mix(rig.glance, from.glance);
@@ -91,6 +95,91 @@ impl Rig {
         use Pose::*;
         let mut rig = match pose {
             Idle => Self::default(),
+            GiftOpenWatch => Self {
+                glance: 1.,
+                tilt: -7.,
+                nod: -5.,
+                ears: 12.,
+                ..Self::default()
+            },
+            GiftOpenReach => Self {
+                glance: 1.,
+                lean: 16.,
+                tilt: 6.,
+                squash: 0.08,
+                tail: -15.,
+                ..Self::default()
+            },
+            GiftOpenPull => Self {
+                glance: 1.,
+                lean: -5.,
+                tilt: -8.,
+                blink: 0.6,
+                tail: 22.,
+                ..Self::default()
+            },
+            GiftOpenUnwrap => Self {
+                glance: 1.,
+                tilt: 9.,
+                squash: 0.12,
+                ears: -14.,
+                ..Self::default()
+            },
+            GiftOpenDelight => Self {
+                glance: 0.6,
+                smile: 1.,
+                open: 0.65,
+                nod: -4.,
+                squash: -0.06,
+                ears: 17.,
+                ..Self::default()
+            },
+            SnowLeapCoil => Self {
+                squash: 0.15,
+                glance: 1.,
+                tilt: -9.,
+                ears: -14.,
+                ..Self::default()
+            },
+            SnowLeapSpring | SnowLeapCatch => Self {
+                glance: 1.,
+                tilt: -8.,
+                squash: -0.055,
+                tuck: 0.7,
+                open: 1.,
+                ears: 16.,
+                ..Self::default()
+            },
+            SnowLeapFloat => Self {
+                smile: 1.,
+                blink: 1.,
+                tuck: 0.8,
+                tail: 21.,
+                ears: -11.,
+                ..Self::default()
+            },
+            SnowLeapLand => Self {
+                smile: 1.,
+                squash: 0.09,
+                tail: -16.,
+                ..Self::default()
+            },
+            ToastLeft | ToastRight => Self {
+                tilt: if pose == ToastLeft { -8. } else { 8. },
+                smile: 1.,
+                glance: 0.45,
+                ears: 7.,
+                ..Self::default()
+            },
+            ToastCheer => Self {
+                nod: -5.,
+                blink: 1.,
+                smile: 1.,
+                ears: 18.,
+                squash: -0.055,
+                tail: -22.,
+                ..Self::default()
+            },
             Crouch | LedgeJumpAnticipate => Self {
                 nod: 2.,
                 squash: 0.14,

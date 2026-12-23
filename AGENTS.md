@@ -36,14 +36,16 @@ These instructions apply throughout CargoPets.
   Keep the nearest README and Rustdoc current in the same change, review visibility against the declared contract, and run the [documented Rustdoc check](docs/agent-workflows/codex-validation-workflow.md#cargo-commands).
 - Keep data flow one-way.
   Platform input becomes model actions, state changes in the model, and platform effects consume the resulting view.
-  Keep operating-system and rendering dependencies out of the model.
+  Keep operating-system, rendering, and localization dependencies out of the model.
+  Translate model events into user-facing text in the adapter and check the resulting captions in Windows tests.
 - Apply SOLID through focused module and type responsibilities, composition, and narrow interfaces.
   Avoid types that coordinate unrelated concerns and introduce traits only for a real boundary with interchangeable behavior.
   Review module dependencies and the size of the outward API when extending a component.
 - Use the [desktop design system](src/windows/menu/README.md#дизайн-система) when adding settings controls.
   Keep the design tokens and their documented roles in sync and verify mouse and keyboard behavior on Windows.
 - Open the main settings window and show the pet on manual launch.
-  Windows login uses `--autostart` to show only the pet and tray icon. Check both new and repeated launches and migrate only this copy's legacy Run command.
+  Windows login uses `--autostart` to show only the pet and tray icon.
+  Check both new and repeated launches and migrate only this copy's legacy Run command.
   Keep the pet running when the main window closes, and keep the pet menu Settings page limited to size, hide, and restart.
 - Keep the main settings window resizable, with DPI-aware layout, scrolling, and keyboard navigation at narrow sizes.
   Exercise controls in both one- and two-column layouts when the window changes.
@@ -92,6 +94,15 @@ These instructions apply throughout CargoPets.
   Persist the toggle and timeout independently and keep the session lock and suspend pause in both modes.
 - Keep random reactions silent and give stretch and eye reminders independent settings and active-use countdowns.
   Verify countdowns and simultaneous reminders with synthetic time through the model interface.
+- Limit all New Year controls, hats and events to December 15 through January 15 inclusive in local time.
+  Default the single seasonal checkbox in the main settings to checked for profiles without a saved choice and preserve the choice across seasons.
+  Verify the initial check mark and the saved state by reopening the panel with an isolated profile.
+  Before January 1 a random reaction may show a silent countdown bubble.
+  Trigger snow on all screens once after ten minutes without input in an active session, independently of the reminder pause.
+  Also offer the same chase immediately through the seasonal Snowfall action and verify that the next automatic run still requires ten minutes without input.
+  Keep the gift and the eight-guest party manual, with chimes and Esc cancellation scoped to the party.
+  Draw the party directly over the desktop, with a transparent background and click-through effects.
+  Verify date boundaries, interruptions and contacts with synthetic time, and check that the real paw holds the glass throughout the toast.
 - Use a user-configurable inactivity timeout for both countdowns and send at most one Windows notification for each displayed reminder when system notifications are enabled.
   Keep the pet's reminder visible independently of the notification setting and verify timing and delivery with synthetic events.
 - Keep runtime dependencies and assets limited to what the application needs.
