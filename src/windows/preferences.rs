@@ -20,9 +20,16 @@ use crate::{
     text::Locale,
 };
 
-use super::brand::IconVariant;
+use super::{brand::IconVariant, plush::Character};
 
-const KEY: PCWSTR = w!("Software\\CargoPets");
+#[cfg(not(test))]
+fn settings_key() -> PCWSTR {
+    w!("Software\\CargoPets")
+}
+#[cfg(test)]
+use super::test_registry::path as settings_key;
+const NEW_YEAR: PCWSTR = w!("NewYearEnabled");
+const CHARACTER: PCWSTR = w!("PetAppearance");
 const SIZE: PCWSTR = w!("SizePercent");
 const ICON: PCWSTR = w!("IconVariant");
 const REACTION_INTERVAL: PCWSTR = w!("ReactionIntervalMinutes");
@@ -33,6 +40,36 @@ const INACTIVITY_PAUSE: PCWSTR = w!("InactivityPauseEnabled");
 const SYSTEM_NOTIFICATIONS: PCWSTR = w!("SystemReminderNotifications");
 const LANGUAGE: PCWSTR = w!("Language");
 const REMINDER_DISABLED: u32 = 1 << 31;
+
+/// Восстанавливает оформление, подставляя исходное при неизвестном или недоступном значении.
+pub(super) fn load_character() -> Character {
+    load_dword(CHARACTER)
+        .and_then(Character::from_code)
+        .unwrap_or_default()
+}
+
+/// Включает праздничное оформление по умолчанию, в том числе для прежних профилей.
+pub(super) fn load_new_year() -> bool {
+    load_dword(NEW_YEAR) != Some(0)
+}
+
+/// Сохраняет общий флажок праздничных сцен на следующие сезоны.
+///
+/// # Errors
+///
+/// Возвращает ошибку реестра, если запись в профиль текущего пользователя недоступна.
+pub(super) fn save_new_year(enabled: bool) -> io::Result<()> {
+    save_dword(NEW_YEAR, u32::from(enabled))
+}
+
+/// Записывает стабильный код оформления в профиль текущего пользователя.
+///
+/// # Errors
+///
+/// Возвращает ошибку реестра, если запись в профиль текущего пользователя недоступна.
+pub(super) fn save_character(character: Character) -> io::Result<()> {
+    save_dword(CHARACTER, character as u32)
+}
 
 /// Читает сохранённый размер текущего пользователя и при недоступности возвращает исходный.
 pub(super) fn load_size() -> Size {
@@ -71,6 +108,10 @@ pub(super) fn load_reminder(kind: Speech) -> ReminderSettings {
 }
 
 /// Сохраняет флажок и минуты одним значением реестра.
+///
+/// # Errors
+///
+/// Возвращает ошибку реестра, если запись в профиль текущего пользователя недоступна.
 pub(super) fn save_reminder(kind: Speech, settings: ReminderSettings) -> io::Result<()> {
     let disabled = if settings.enabled {
         0
@@ -112,16 +153,28 @@ impl BreakPreferences {
 }
 
 /// Сохраняет время до паузы для обоих напоминаний.
+///
+/// # Errors
+///
+/// Возвращает ошибку реестра, если запись в профиль текущего пользователя недоступна.
 pub(super) fn save_inactivity(timeout: InactivityTimeout) -> io::Result<()> {
     save_dword(INACTIVITY_TIMEOUT, timeout.minutes())
 }
 
 /// Сохраняет состояние паузы, оставляя выбранное время в реестре.
+///
+/// # Errors
+///
+/// Возвращает ошибку реестра, если запись в профиль текущего пользователя недоступна.
 pub(super) fn save_inactivity_pause(enabled: bool) -> io::Result<()> {
     save_dword(INACTIVITY_PAUSE, u32::from(enabled))
 }
 
 /// Сохраняет настройку системных уведомлений.
+///
+/// # Errors
+///
+/// Возвращает ошибку реестра, если запись в профиль текущего пользователя недоступна.
 pub(super) fn save_notifications(enabled: bool) -> io::Result<()> {
     save_dword(SYSTEM_NOTIFICATIONS, u32::from(enabled))
 }
@@ -139,6 +192,10 @@ pub(super) fn load_language() -> Option<Locale> {
 }
 
 /// Сохраняет язык интерфейса, используя ноль для автоматического выбора.
+///
+/// # Errors
+///
+/// Возвращает ошибку реестра, если запись в профиль текущего пользователя недоступна.
 pub(super) fn save_language(language: Option<Locale>) -> io::Result<()> {
     save_dword(LANGUAGE, language.map_or(0, Locale::code))
 }
@@ -171,7 +228,7 @@ fn load_dword(name: PCWSTR) -> Option<u32> {
     let status = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            KEY,
+            settings_key(),
             name,
             RRF_RT_REG_DWORD,
             null_mut(),
@@ -188,7 +245,7 @@ fn save_dword(name: PCWSTR, value: u32) -> io::Result<()> {
     let status = unsafe {
         RegCreateKeyExW(
             HKEY_CURRENT_USER,
-            KEY,
+            settings_key(),
             0,
             null(),
             REG_OPTION_NON_VOLATILE,
@@ -212,4 +269,45 @@ fn save_dword(name: PCWSTR, value: u32) -> io::Result<()> {
         return Err(io::Error::from_raw_os_error(status as i32));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_year_defaults_on_and_remembers_both_choices() {
+        assert!(load_new_year());
+        for choice in [false, true] {
+            save_new_year(choice).unwrap();
+            assert_eq!(load_new_year(), choice);
+        }
+    }
+
+    #[test]
+    fn missing_or_unknown_appearance_starts_with_the_new_giraffe() {
+        assert_eq!(load_character(), Character::Giraffe);
+        for code in [8, u32::MAX] {
+            save_dword(CHARACTER, code).unwrap();
+            assert_eq!(load_character(), Character::Giraffe);
+        }
+    }
+
+    #[test]
+    fn previous_selections_survive_reopening_the_settings() {
+        for (code, expected) in [
+            (0, Character::Giraffe),
+            (1, Character::Axolotl),
+            (2, Character::Pig),
+            (3, Character::RedPanda),
+            (4, Character::Puppy),
+            (5, Character::Sloth),
+            (6, Character::Bear),
+            (7, Character::Calico),
+        ] {
+            save_character(expected).unwrap();
+            assert_eq!(load_dword(w!("PetAppearance")), Some(code));
+            assert_eq!(load_character(), expected);
+        }
+    }
 }

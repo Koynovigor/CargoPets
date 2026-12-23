@@ -30,15 +30,24 @@ use windows_sys::{
     w,
 };
 
-use crate::text::{resource, wide};
-
-use crate::pet::Frame;
+use crate::{
+    pet::{Frame, Speech},
+    text::{resource, wide},
+};
 
 use super::{
     art::Surface,
     last_error,
     popup::{Placement, Preference, font, frame_center, scale, work_area},
 };
+
+/// Выбирает единый текст для облачка и уведомления Windows на текущем языке.
+pub(super) fn reminder(kind: Speech) -> &'static str {
+    match kind {
+        Speech::Stretch => resource!(REMINDER_STRETCH),
+        Speech::RestEyes => resource!(REMINDER_EYES),
+    }
+}
 
 const CLASS: windows_sys::core::PCWSTR = w!("CargoPets.Speech");
 const BACKGROUND: u32 = 0x00eff8ff;
@@ -51,16 +60,9 @@ const VERTICAL_PADDING: i32 = TAIL_DEPTH + 6;
 const MAX_TEXT_WIDTH: i32 = 204;
 const TEXT_FLAGS: u32 = DT_WORDBREAK | DT_CENTER | DT_NOPREFIX;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Caption {
-    frame: Frame,
-    speech: &'static str,
-    panel: Option<Placement>,
-}
-
-#[derive(Clone, Copy)]
 struct Shown {
-    caption: Caption,
+    frame: Frame,
+    panel: Option<Placement>,
     max_width: i32,
     placement: Placement,
 }
@@ -70,6 +72,7 @@ pub(super) struct Bubble {
     hwnd: HWND,
     font: HFONT,
     dpi: u32,
+    speech: String,
     shown: Option<Shown>,
 }
 
@@ -85,7 +88,7 @@ impl Bubble {
         owner: HWND,
         surface: &mut Surface,
         frame: Frame,
-        speech: Option<&'static str>,
+        speech: Option<&str>,
         panel: Option<Placement>,
         desktop_changed: bool,
     ) -> io::Result<()> {
@@ -95,14 +98,14 @@ impl Bubble {
         };
         // SAFETY: Владелец — живое окно питомца на текущем потоке.
         let dpi = unsafe { GetDpiForWindow(owner) }.max(96);
-        let caption = Caption {
-            frame,
-            speech,
-            panel,
-        };
         if !desktop_changed
             && bubble.as_ref().is_some_and(|current| {
-                current.dpi == dpi && current.shown.is_some_and(|shown| shown.caption == caption)
+                current.dpi == dpi
+                    && current.speech == speech
+                    && current
+                        .shown
+                        .as_ref()
+                        .is_some_and(|shown| shown.frame == frame && shown.panel == panel)
             })
         {
             return Ok(());
@@ -121,8 +124,8 @@ impl Bubble {
             Some(current) if current.dpi == dpi => current,
             _ => bubble.insert(Self::new(owner, dpi)?),
         };
-        let extent = if let Some(shown) = current.shown
-            && shown.caption.speech == speech
+        let extent = if let Some(shown) = &current.shown
+            && current.speech == speech
             && shown.max_width == max_width
         {
             shown.placement.extent
@@ -144,11 +147,15 @@ impl Bubble {
             panel,
         );
         if let Some(placement) = placement {
-            current.show(Shown {
-                caption,
-                max_width,
-                placement,
-            })?;
+            current.show(
+                Shown {
+                    frame,
+                    panel,
+                    max_width,
+                    placement,
+                },
+                speech,
+            )?;
         } else {
             *bubble = None;
         }
@@ -193,6 +200,7 @@ impl Bubble {
                 hwnd,
                 font: font(14, dpi, 500),
                 dpi,
+                speech: String::new(),
                 shown: None,
             };
             if bubble.font.is_null() {
@@ -233,9 +241,9 @@ impl Bubble {
         ])
     }
 
-    fn show(&mut self, next: Shown) -> io::Result<()> {
+    fn show(&mut self, next: Shown, speech: &str) -> io::Result<()> {
         let placement = next.placement;
-        let previous = self.shown;
+        let previous = self.shown.as_ref();
         // SAFETY: Дескриптор действителен, строка доступна до конца SetWindowTextW.
         unsafe {
             if previous.is_none_or(|shown| {
@@ -257,11 +265,12 @@ impl Bubble {
                     return Err(last_error(resource!(OP_SPEECH_MOVE)));
                 }
             }
-            if previous.is_none_or(|shown| shown.caption.speech != next.caption.speech) {
-                let text = wide(next.caption.speech);
+            if previous.is_none() || self.speech != speech {
+                let text = wide(speech);
                 if SetWindowTextW(self.hwnd, text.as_ptr()) == 0 {
                     return Err(last_error(resource!(OP_SPEECH_TEXT)));
                 }
+                speech.clone_into(&mut self.speech);
                 InvalidateRect(self.hwnd, null(), 0);
             }
         }

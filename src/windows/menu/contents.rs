@@ -1,4 +1,4 @@
-use std::io;
+use std::{borrow::Cow, io};
 
 use windows_sys::{
     Win32::{
@@ -17,15 +17,15 @@ use windows_sys::{
 };
 
 use crate::{
-    pet::Size,
+    pet::{PetCommand, Size},
     text::resource,
     windows::{brand::IconVariant, update::Status as UpdateStatus},
 };
 
 use super::{
-    ACTIVITIES_BUTTON, ACTIVITY_STATUS, APP_SETTINGS_BUTTON, ActivityCommand, CLOSE_BUTTON,
-    DISMISS_UPDATE_BUTTON, Layout, OPEN_BUTTON, PRIMARY_UPDATE_BUTTON, RESTART_BUTTON,
-    SETTINGS_BUTTON, Slider, VISIBILITY, design, last_error, slider, update_button_text,
+    ACTIVITIES_BUTTON, ACTIVITY_STATUS, APP_SETTINGS_BUTTON, CLOSE_BUTTON, DISMISS_UPDATE_BUTTON,
+    Layout, OPEN_BUTTON, PRIMARY_UPDATE_BUTTON, RESTART_BUTTON, SETTINGS_BUTTON, Slider,
+    VISIBILITY, design, last_error, slider, update_button_text,
 };
 
 const EDGE: i32 = 14;
@@ -38,14 +38,45 @@ const GAP: i32 = 4;
 const TRACK_HEIGHT: i32 = 40;
 const SLIDER_PADDING: i32 = 2 + GAP + TRACK_HEIGHT + GAP;
 
-fn activity_entries() -> [(ActivityCommand, &'static str); 5] {
-    [
-        (ActivityCommand::Feed, resource!(FEED)),
-        (ActivityCommand::Sleep, resource!(SLEEP)),
-        (ActivityCommand::WindowJump, resource!(WINDOW_JUMP)),
-        (ActivityCommand::PaperPlane, resource!(PAPER_PLANE)),
-        (ActivityCommand::HiddenLeaf, resource!(HIDDEN_LEAF)),
-    ]
+// Порядок строк не зависит от числовых идентификаторов ранее выпущенных кнопок.
+const ACTIVITIES: [(i32, PetCommand); 7] = [
+    (20, PetCommand::Feed),
+    (21, PetCommand::Sleep),
+    (22, PetCommand::WindowJump),
+    (23, PetCommand::FoodHunt),
+    (24, PetCommand::Gift),
+    (26, PetCommand::Snowfall),
+    (25, PetCommand::Celebrate),
+];
+
+/// Находит команду модели по идентификатору кнопки Win32.
+pub(super) fn activity_command(id: i32) -> Option<PetCommand> {
+    ACTIVITIES
+        .iter()
+        .find(|(control, _)| *control == id)
+        .map(|&(_, command)| command)
+}
+
+fn activity_entries(year: Option<u16>) -> Vec<(i32, Cow<'static, str>)> {
+    use PetCommand::*;
+    ACTIVITIES
+        .into_iter()
+        .filter_map(|(id, command)| {
+            let label = match (command, year) {
+                (Feed, _) => Cow::Borrowed(resource!(FEED)),
+                (Sleep, _) => Cow::Borrowed(resource!(SLEEP)),
+                (WindowJump, _) => Cow::Borrowed(resource!(WINDOW_JUMP)),
+                (FoodHunt, _) => Cow::Borrowed(resource!(FOOD_HUNT)),
+                (Gift, Some(_)) => Cow::Borrowed(resource!(GIFT)),
+                (Snowfall, Some(_)) => Cow::Borrowed(resource!(SNOWFALL)),
+                (Celebrate, Some(year)) => {
+                    Cow::Owned(resource!(format HAPPY_NEW_YEAR, year = year))
+                }
+                (_, None) => return None,
+            };
+            Some((id, label))
+        })
+        .collect()
 }
 
 /// Разметка страницы в логических пикселях при 96 DPI.
@@ -57,7 +88,7 @@ pub(super) struct PageSize {
     nav_height: i32,
     header_height: i32,
     rows_top: i32,
-    row_heights: [i32; 5],
+    row_heights: [i32; ACTIVITIES.len()],
     slider_values: [[i32; 2]; 2],
 }
 
@@ -83,7 +114,7 @@ impl PageSizes {
     /// # Errors
     ///
     /// Возвращает ошибку, если Win32 не создаёт контекст или шрифт.
-    pub(super) fn measure() -> io::Result<Self> {
+    pub(super) fn measure(year: Option<u16>) -> io::Result<Self> {
         let measure = design::Measure::new()?;
         let labels = design::font(16, 96, 600);
         let buttons = design::font(14, 96, 500);
@@ -118,7 +149,7 @@ impl PageSizes {
                     .max(NAV_Y + nav_height + GAP)
                     .max(TITLE_Y + title_height + GAP);
                 let text_width = width - 2 * (EDGE + design::BUTTON_TEXT_INSET);
-                let mut row_heights = [0; 5];
+                let mut row_heights = [0; ACTIVITIES.len()];
                 for (height, label) in row_heights.iter_mut().zip(rows) {
                     *height = ROW.max(measure.wrapped_height(buttons, label, text_width) + 10);
                 }
@@ -136,7 +167,8 @@ impl PageSizes {
                     slider_values: [[0; 2]; 2],
                 }
             };
-            let activity_labels = activity_entries().map(|(_, label)| label);
+            let entries = activity_entries(year);
+            let activity_labels: Vec<_> = entries.iter().map(|(_, label)| label.as_ref()).collect();
             let slider = Slider::Size;
             let values = slider.range().map(|value| slider.value_text(value));
             let value_width = values
@@ -179,12 +211,11 @@ impl PageSizes {
                 &activity_labels,
                 0,
             );
-            let status_height = [resource!(PLANE_UNAVAILABLE), resource!(LEAF_UNAVAILABLE)]
-                .into_iter()
-                .map(|text| measure.wrapped_height(labels, text, activities.status_width()))
-                .max()
-                .unwrap_or(0)
-                + 2 * GAP;
+            let status_height = measure.wrapped_height(
+                labels,
+                resource!(FOOD_UNAVAILABLE),
+                activities.status_width(),
+            ) + 2 * GAP;
             Ok(Self {
                 activities,
                 quick_settings,
@@ -225,7 +256,7 @@ impl PageSizes {
                 ..self.quick_settings
             },
             Content::QuickSettings { .. } => self.quick_settings,
-            Content::Activities => self.activities,
+            Content::Activities(_) => self.activities,
             Content::UpdateNotice => self.update_notice,
             Content::Tray { .. } => self.tray,
         }
@@ -254,7 +285,7 @@ pub(in crate::windows) enum Content {
         size: Size,
     },
     /// Действия питомца и игры.
-    Activities,
+    Activities(Option<u16>),
     /// Реплика питомца о новой версии с кнопкой обновления.
     UpdateNotice,
     /// Действия над приложением из области уведомлений.
@@ -270,13 +301,17 @@ impl Content {
         match self {
             Self::Settings(_) => resource!(wide APP_NAME),
             Self::QuickSettings { .. } => resource!(wide TITLE_SETTINGS),
-            Self::Activities => resource!(wide TITLE_ACTIVITIES),
+            Self::Activities(_) => resource!(wide TITLE_ACTIVITIES),
             Self::UpdateNotice => resource!(wide UPDATE_NOTICE),
             Self::Tray { .. } => resource!(wide TITLE_TRAY),
         }
     }
 
     /// Создаёт элементы и возвращает контрол начального фокуса.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку создания или настройки элементов выбранной страницы.
     pub(super) fn install(
         self,
         layout: &Layout,
@@ -286,7 +321,7 @@ impl Content {
         match self {
             Self::Settings(settings) => super::dashboard::install(layout, settings, variant),
             Self::QuickSettings { size } => quick_settings(layout, page, size),
-            Self::Activities => activities(layout, page),
+            Self::Activities(year) => activities(layout, page, year),
             Self::UpdateNotice => update_notice(layout, page),
             Self::Tray { visible } => tray_actions(layout, page, visible),
         }
@@ -391,6 +426,10 @@ fn install_slider(
 }
 
 /// Создаёт трекбар с заданными диапазоном и начальным значением.
+///
+/// # Errors
+///
+/// Возвращает ошибку создания трекбара или подключения обработки ввода.
 pub(super) fn create_slider(
     layout: &Layout,
     slider: Slider,
@@ -430,19 +469,20 @@ fn update_notice(layout: &Layout, page: PageSize) -> io::Result<HWND> {
     Ok(update)
 }
 
-fn activities(layout: &Layout, page: PageSize) -> io::Result<HWND> {
+fn activities(layout: &Layout, page: PageSize, year: Option<u16>) -> io::Result<HWND> {
     header(
         layout,
         page,
         resource!(ACTIVITIES),
         Some((resource!(NAV_SETTINGS), SETTINGS_BUTTON)),
     )?;
-    let [(first, first_label), rest @ ..] = activity_entries();
-    let focus = layout.button(first_label, first as i32, 0, row(page, 0))?;
-    for (index, (command, label)) in rest.into_iter().enumerate() {
-        layout.button(label, command as i32, 0, row(page, index + 1))?;
+    let entries = activity_entries(year);
+    let (first, first_label) = &entries[0];
+    let focus = layout.button(first_label, *first, 0, row(page, 0))?;
+    for (index, (control, label)) in entries.iter().skip(1).enumerate() {
+        layout.button(label, *control, 0, row(page, index + 1))?;
     }
-    let [x, y, width, _] = row(page, activity_entries().len());
+    let [x, y, width, _] = row(page, entries.len());
     layout.label("", ACTIVITY_STATUS, 0, [x, y, width, 0])?;
     Ok(focus)
 }

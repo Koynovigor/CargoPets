@@ -8,25 +8,27 @@ use windows_sys::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::{
-            BeginPaint, DeleteObject, EndPaint, HFONT, PAINTSTRUCT, RDW_ALLCHILDREN,
-            RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, ScreenToClient,
+            BeginPaint, DeleteObject, EndPaint, HFONT, InvalidateRect, PAINTSTRUCT,
+            RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, ScreenToClient,
         },
         System::SystemServices::SS_RIGHT,
         UI::{
+            Accessibility::NotifyWinEvent,
             Controls::{BST_CHECKED, SetScrollInfo},
             Input::KeyboardAndMouse::{EnableWindow, GetFocus},
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::{
                 BM_SETCHECK, BS_AUTOCHECKBOX, BS_MULTILINE, BeginDeferWindowPos, CB_ADDSTRING,
                 CB_ERR, CB_SETCURSEL, CB_SETITEMDATA, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
-                CBS_OWNERDRAWFIXED, DeferWindowPos, EndDeferWindowPos, GWLP_USERDATA,
-                GetClientRect, GetDlgItem, GetScrollInfo, GetWindowRect, IsChild, MINMAXINFO,
-                SB_BOTTOM, SB_CTL, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP,
-                SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SBS_VERT, SCROLLINFO, SIF_ALL,
-                SIF_DISABLENOSCROLL, SWP_NOACTIVATE, SWP_NOREDRAW, SWP_NOZORDER, SendMessageW,
-                SetWindowLongPtrW, SetWindowPos, WM_DPICHANGED, WM_GETMINMAXINFO, WM_MOUSEWHEEL,
-                WM_NCDESTROY, WM_PAINT, WM_PRINTCLIENT, WM_SETFONT, WM_SIZE, WM_VSCROLL,
-                WS_DISABLED, WS_TABSTOP, WS_VSCROLL,
+                CBS_OWNERDRAWFIXED, CHILDID_SELF, DeferWindowPos, EVENT_OBJECT_NAMECHANGE,
+                EndDeferWindowPos, GWLP_USERDATA, GetClientRect, GetDlgItem, GetScrollInfo,
+                GetWindowRect, IsChild, MINMAXINFO, OBJID_CLIENT, SB_BOTTOM, SB_CTL, SB_LINEDOWN,
+                SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP,
+                SBS_VERT, SCROLLINFO, SIF_ALL, SIF_DISABLENOSCROLL, SWP_NOACTIVATE, SWP_NOREDRAW,
+                SWP_NOZORDER, SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+                WM_DPICHANGED, WM_GETMINMAXINFO, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT,
+                WM_PRINTCLIENT, WM_SETFONT, WM_SIZE, WM_VSCROLL, WS_DISABLED, WS_TABSTOP,
+                WS_VSCROLL,
             },
         },
     },
@@ -36,7 +38,7 @@ use windows_sys::{
 use crate::{
     pet::{InactivityTimeout, ReactionInterval, ReminderSettings, Size, Speech},
     text::{Locale, resource, wide},
-    windows::{brand::IconVariant, diagnostics, update::Status as UpdateStatus},
+    windows::{brand::IconVariant, diagnostics, plush::Character, update::Status as UpdateStatus},
 };
 
 use super::{
@@ -88,10 +90,74 @@ pub(super) const NOTIFICATIONS: i32 = 71;
 pub(super) const SCROLLBAR: i32 = 72;
 /// Флажок паузы напоминаний при отсутствии ввода.
 pub(super) const INACTIVITY_TOGGLE: i32 = 73;
+/// Флажок новогодних действий, видимый только в сезон.
+pub(super) const NEW_YEAR: i32 = 74;
+const PET_FIRST: i32 = 80;
+const TILE_HEIGHT: i32 = 60;
+const TILE_GAP: i32 = 6;
+
+/// Находит вариант по идентификатору кнопки миниатюры.
+pub(super) fn character(id: i32) -> Option<Character> {
+    Character::ALL
+        .get(id.checked_sub(PET_FIRST)? as usize)
+        .copied()
+}
+
+/// Синхронизирует выделение без переноса фокуса.
+pub(super) fn select_character(parent: HWND, selected: Character) {
+    for (index, kind) in Character::ALL.into_iter().enumerate() {
+        // SAFETY: В пользовательском поле кнопки храним только числовой флаг выбора.
+        unsafe {
+            let button = GetDlgItem(parent, PET_FIRST + index as i32);
+            if !button.is_null() {
+                let value = isize::from(selected == kind);
+                if SetWindowLongPtrW(button, GWLP_USERDATA, value) != value {
+                    let caption = if kind == selected {
+                        resource!(format PET_SELECTED, number = index + 1)
+                    } else {
+                        resource!(format PET_CHOICE, number = index + 1)
+                    };
+                    if SetWindowTextW(button, wide(&caption).as_ptr()) == 0 {
+                        diagnostics::failure(
+                            "settings.pet-label",
+                            &last_error(resource!(ERROR_PANEL_UPDATE)),
+                        );
+                    } else {
+                        NotifyWinEvent(
+                            EVENT_OBJECT_NAMECHANGE,
+                            button,
+                            OBJID_CLIENT,
+                            CHILDID_SELF as i32,
+                        );
+                    }
+                    InvalidateRect(button, null(), 0);
+                }
+            }
+        }
+    }
+}
+
+/// Перерисовывает миниатюры при изменении праздничного оформления.
+pub(super) fn refresh_characters(parent: HWND) {
+    for index in 0..Character::ALL.len() {
+        // SAFETY: Дочерние кнопки созданы в потоке этой панели.
+        unsafe {
+            let button = GetDlgItem(parent, PET_FIRST + index as i32);
+            if !button.is_null() {
+                InvalidateRect(button, null(), 0);
+            }
+        }
+    }
+}
+
 const SCROLLBAR_WIDTH: i32 = 18;
 
 /// Параметры, отображаемые в основном окне.
 pub(in crate::windows) struct Settings {
+    /// Оформление активного питомца.
+    pub(in crate::windows) character: Character,
+    /// Значение общего флажка в сезон или отсутствие вне сезона.
+    pub(in crate::windows) new_year: Option<bool>,
     /// Текущий масштаб питомца.
     pub(in crate::windows) size: Size,
     /// Период анимаций питомца.
@@ -115,55 +181,27 @@ pub(in crate::windows) struct Settings {
 }
 
 /// Создаёт элементы основного окна в порядке клавиатурной навигации.
+///
+/// # Errors
+///
+/// Возвращает ошибку создания или настройки элемента основного окна.
 pub(super) fn install(
     layout: &Layout,
     settings: Settings,
     variant: IconVariant,
 ) -> io::Result<HWND> {
-    let label = |text: &str, id, style| layout.label(text, id, style, CONTROL_BOUNDS);
-    let checkbox = |caption: &str, id, enabled: bool| -> io::Result<()> {
-        let check = layout.child(
-            w!("BUTTON"),
-            caption,
-            id,
-            WS_TABSTOP | BS_AUTOCHECKBOX as u32 | BS_MULTILINE as u32,
-            CONTROL_BOUNDS,
-        )?;
-        super::check_skin::attach(check)?;
-        // SAFETY: Флажок принадлежит текущему потоку и получает числовое значение.
-        unsafe {
-            SendMessageW(
-                check,
-                BM_SETCHECK,
-                usize::from(enabled) * BST_CHECKED as usize,
-                0,
-            )
-        };
-        Ok(())
-    };
-    label(resource!(APP_NAME), TITLE, 0)?;
-    label(resource!(MAIN_DESCRIPTION), DESCRIPTION, 0)?;
-    label(resource!(SECTION_PET), PET_SECTION, 0)?;
-    label(resource!(PET_SIZE), SIZE_LABEL, 0)?;
-    let size = Slider::Size;
-    let focus = create_slider(layout, size, settings.size.percent(), CONTROL_BOUNDS)?;
-    label(
-        &size.value_text(settings.size.percent()),
-        size.ids().1,
-        SS_RIGHT,
-    )?;
-    label(resource!(REACTION_INTERVAL), REACTION_LABEL, 0)?;
-    let reaction = Slider::ReactionInterval;
-    create_slider(
+    let label = |text: &str, id| layout.label(text, id, 0, CONTROL_BOUNDS);
+    label(resource!(APP_NAME), TITLE)?;
+    label(resource!(MAIN_DESCRIPTION), DESCRIPTION)?;
+    label(resource!(SECTION_PET), PET_SECTION)?;
+    label(resource!(PET_SIZE), SIZE_LABEL)?;
+    let focus = labeled_slider(layout, Slider::Size, settings.size.percent(), true)?;
+    label(resource!(REACTION_INTERVAL), REACTION_LABEL)?;
+    labeled_slider(
         layout,
-        reaction,
+        Slider::ReactionInterval,
         settings.reaction_interval.minutes(),
-        CONTROL_BOUNDS,
-    )?;
-    label(
-        &reaction.value_text(settings.reaction_interval.minutes()),
-        reaction.ids().1,
-        SS_RIGHT,
+        true,
     )?;
     layout.button(icon_button_text(variant), ICON_BUTTON, 0, CONTROL_BOUNDS)?;
     layout.button(
@@ -172,7 +210,19 @@ pub(super) fn install(
         0,
         CONTROL_BOUNDS,
     )?;
-    label(resource!(SECTION_REMINDERS), REMINDERS_SECTION, 0)?;
+    for index in 0..Character::ALL.len() {
+        layout.button(
+            &resource!(format PET_CHOICE, number = index + 1),
+            PET_FIRST + index as i32,
+            0,
+            CONTROL_BOUNDS,
+        )?;
+    }
+    select_character(layout.parent, settings.character);
+    if let Some(enabled) = settings.new_year {
+        checkbox(layout, resource!(NEW_YEAR_ENABLED), NEW_YEAR, enabled)?;
+    }
+    label(resource!(SECTION_REMINDERS), REMINDERS_SECTION)?;
     for (kind, reminder) in Speech::ALL.into_iter().zip(settings.reminders) {
         let (heading, toggle, title, caption) = match kind {
             Speech::Stretch => (
@@ -188,69 +238,37 @@ pub(super) fn install(
                 resource!(REMINDER_EYES_ENABLED),
             ),
         };
-        checkbox(caption, toggle, reminder.enabled)?;
-        let slider = Slider::Reminder(kind);
-        label(title, heading, 0)?;
-        let track = create_slider(layout, slider, reminder.minutes(), CONTROL_BOUNDS)?;
-        label(
-            &slider.value_text(reminder.minutes()),
-            slider.ids().1,
-            SS_RIGHT,
+        checkbox(layout, caption, toggle, reminder.enabled)?;
+        label(title, heading)?;
+        labeled_slider(
+            layout,
+            Slider::Reminder(kind),
+            reminder.minutes(),
+            reminder.enabled,
         )?;
-        // SAFETY: Ползунок создан в текущем потоке.
-        unsafe { EnableWindow(track, i32::from(reminder.enabled)) };
     }
     checkbox(
+        layout,
         resource!(INACTIVITY_PAUSE),
         INACTIVITY_TOGGLE,
         settings.inactivity_pause,
     )?;
-    label(resource!(INACTIVITY_TIMEOUT), INACTIVITY_LABEL, 0)?;
-    let inactivity = Slider::Inactivity;
-    let minutes = settings.inactivity_timeout.minutes();
-    let track = create_slider(layout, inactivity, minutes, CONTROL_BOUNDS)?;
-    // SAFETY: Ползунок создан в текущем потоке.
-    unsafe { EnableWindow(track, i32::from(settings.inactivity_pause)) };
-    label(
-        &inactivity.value_text(minutes),
-        inactivity.ids().1,
-        SS_RIGHT,
+    label(resource!(INACTIVITY_TIMEOUT), INACTIVITY_LABEL)?;
+    labeled_slider(
+        layout,
+        Slider::Inactivity,
+        settings.inactivity_timeout.minutes(),
+        settings.inactivity_pause,
     )?;
     checkbox(
+        layout,
         resource!(SYSTEM_NOTIFICATIONS),
         NOTIFICATIONS,
         settings.notifications,
     )?;
-    label(resource!(SECTION_APP), APP_SECTION, 0)?;
-    label(resource!(LANGUAGE), LANGUAGE_LABEL, 0)?;
-    let combo = layout.child(
-        w!("COMBOBOX"),
-        "",
-        LANGUAGE,
-        WS_TABSTOP | WS_VSCROLL | (CBS_DROPDOWNLIST | CBS_HASSTRINGS | CBS_OWNERDRAWFIXED) as u32,
-        CONTROL_BOUNDS,
-    )?;
-    super::combo_skin::attach(combo)?;
-    for lang in std::iter::once(None).chain(Locale::ALL.into_iter().map(Some)) {
-        let name = wide(lang.map_or(resource!(LANGUAGE_SYSTEM), Locale::native_name));
-        // SAFETY: Строка копируется выпадающим списком во время синхронного сообщения.
-        unsafe {
-            let index = SendMessageW(combo, CB_ADDSTRING, 0, name.as_ptr() as LPARAM);
-            if index < 0
-                || SendMessageW(
-                    combo,
-                    CB_SETITEMDATA,
-                    index as WPARAM,
-                    lang.map_or(0, Locale::code) as LPARAM,
-                ) == CB_ERR as isize
-            {
-                return Err(io::Error::other(resource!(OP_PANEL_CHILD_CREATE)));
-            }
-            if settings.language == lang {
-                SendMessageW(combo, CB_SETCURSEL, index as WPARAM, 0);
-            }
-        }
-    }
+    label(resource!(SECTION_APP), APP_SECTION)?;
+    label(resource!(LANGUAGE), LANGUAGE_LABEL)?;
+    language_picker(layout, settings.language)?;
     for (text, id, enabled) in [
         (
             autostart_text(settings.autostart),
@@ -285,6 +303,74 @@ pub(super) fn install(
     Ok(focus)
 }
 
+fn checkbox(layout: &Layout, caption: &str, id: i32, enabled: bool) -> io::Result<()> {
+    let check = layout.child(
+        w!("BUTTON"),
+        caption,
+        id,
+        WS_TABSTOP | BS_AUTOCHECKBOX as u32 | BS_MULTILINE as u32,
+        CONTROL_BOUNDS,
+    )?;
+    super::check_skin::attach(check)?;
+    // SAFETY: Флажок принадлежит текущему потоку и получает числовое значение.
+    unsafe {
+        SendMessageW(
+            check,
+            BM_SETCHECK,
+            usize::from(enabled) * BST_CHECKED as usize,
+            0,
+        );
+    }
+    Ok(())
+}
+
+fn labeled_slider(layout: &Layout, slider: Slider, value: u32, enabled: bool) -> io::Result<HWND> {
+    let control = create_slider(layout, slider, value, CONTROL_BOUNDS)?;
+    layout.label(
+        &slider.value_text(value),
+        slider.ids().1,
+        SS_RIGHT,
+        CONTROL_BOUNDS,
+    )?;
+    if !enabled {
+        // SAFETY: Ползунок создан в текущем потоке и связан со своим флажком.
+        unsafe { EnableWindow(control, 0) };
+    }
+    Ok(control)
+}
+
+fn language_picker(layout: &Layout, selected: Option<Locale>) -> io::Result<()> {
+    let combo = layout.child(
+        w!("COMBOBOX"),
+        "",
+        LANGUAGE,
+        WS_TABSTOP | WS_VSCROLL | (CBS_DROPDOWNLIST | CBS_HASSTRINGS | CBS_OWNERDRAWFIXED) as u32,
+        CONTROL_BOUNDS,
+    )?;
+    super::combo_skin::attach(combo)?;
+    for lang in std::iter::once(None).chain(Locale::ALL.into_iter().map(Some)) {
+        let name = wide(lang.map_or(resource!(LANGUAGE_SYSTEM), Locale::native_name));
+        // SAFETY: Строка копируется выпадающим списком во время синхронного сообщения.
+        unsafe {
+            let index = SendMessageW(combo, CB_ADDSTRING, 0, name.as_ptr() as LPARAM);
+            if index < 0
+                || SendMessageW(
+                    combo,
+                    CB_SETITEMDATA,
+                    index as WPARAM,
+                    lang.map_or(0, Locale::code) as LPARAM,
+                ) == CB_ERR as isize
+            {
+                return Err(io::Error::other(resource!(OP_PANEL_CHILD_CREATE)));
+            }
+            if selected == lang {
+                SendMessageW(combo, CB_SETCURSEL, index as WPARAM, 0);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 struct LayoutBounds {
     client_width: i32,
@@ -294,6 +380,7 @@ struct LayoutBounds {
     description_height: i32,
     pet: [i32; 3],
     reaction_height: i32,
+    new_year_height: i32,
     reminders: [i32; 3],
     reminder_rows: [[i32; 2]; 2],
     inactivity_toggle_height: i32,
@@ -304,7 +391,13 @@ struct LayoutBounds {
 }
 
 impl LayoutBounds {
-    fn new(client_width: i32, dpi: u32, measure: &design::Measure, font: HFONT) -> Self {
+    fn new(
+        client_width: i32,
+        dpi: u32,
+        measure: &design::Measure,
+        font: HFONT,
+        seasonal: bool,
+    ) -> Self {
         let logical_width = client_width * 96 / dpi as i32;
         let width = (logical_width - 2 * INSET).clamp(280, 1024);
         let edge = (logical_width - width) / 2;
@@ -320,7 +413,13 @@ impl LayoutBounds {
         let hero_height = 104.max(66 + description_height);
         let body = hero_height + 36;
         let reaction_height = wrapped(resource!(REACTION_INTERVAL), left - 72, 26);
-        let pet_bottom = body + 242 + reaction_height;
+        let new_year_height = if seasonal {
+            wrapped(resource!(NEW_YEAR_ENABLED), left - 26, 29)
+        } else {
+            0
+        };
+        let pet_bottom =
+            body + 242 + reaction_height + 2 * (TILE_HEIGHT + TILE_GAP) + new_year_height;
         let reminder_y = if columns { body } else { pet_bottom + GAP };
         let reminder_x = if columns { edge + left + GAP } else { edge };
         let reminder_rows = [
@@ -360,6 +459,7 @@ impl LayoutBounds {
             description_height,
             pet: [edge, body, left],
             reaction_height,
+            new_year_height,
             reminders: [reminder_x, reminder_y, right],
             reminder_rows,
             inactivity_toggle_height,
@@ -374,7 +474,7 @@ impl LayoutBounds {
         self.app_y + if self.columns { 152 } else { 228 }
     }
 
-    fn controls(self) -> [(i32, [i32; 4]); 31] {
+    fn controls(self) -> impl Iterator<Item = (i32, [i32; 4])> + Clone {
         let [x, y, pet_width] = self.pet;
         let [rx, ry, rw] = self.reminders;
         let (sx, sv) = Slider::Size.ids();
@@ -456,6 +556,30 @@ impl LayoutBounds {
             (UPDATE_BUTTON, [other_x, other_y, app_width, ROW]),
             (LICENSE, [other_x, other_y + 42, app_width, ROW]),
         ]
+        .into_iter()
+        .chain((self.new_year_height > 0).then_some((
+            NEW_YEAR,
+            [
+                x,
+                reaction_track + 129 + 2 * (TILE_HEIGHT + TILE_GAP),
+                pet_width,
+                self.new_year_height,
+            ],
+        )))
+        .chain((0..Character::ALL.len() as i32).map(move |index| {
+            let column = index % 4;
+            let edge = |i: i32| x + (pet_width + TILE_GAP) * i / 4;
+            let top = reaction_track + 127 + TILE_GAP + index / 4 * (TILE_HEIGHT + TILE_GAP);
+            (
+                PET_FIRST + index,
+                [
+                    edge(column),
+                    top,
+                    edge(column + 1) - edge(column) - TILE_GAP,
+                    TILE_HEIGHT,
+                ],
+            )
+        }))
     }
 }
 
@@ -507,6 +631,10 @@ pub(super) struct Dashboard {
 
 impl Dashboard {
     /// Подключает переразметку к сообщениям Win32 на срок жизни панели.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку создания шрифтов или подключения обработчика окна.
     pub(super) fn attach(window: HWND, dpi: u32) -> io::Result<Box<Self>> {
         let this = Box::new(Self {
             dpi: Cell::new(dpi),
@@ -565,6 +693,8 @@ impl Dashboard {
             self.dpi.get(),
             &self.measure,
             self.fonts.borrow().0[2],
+            // SAFETY: Проверяем наличие собственного контрола на потоке окна.
+            unsafe { !GetDlgItem(window, NEW_YEAR).is_null() },
         );
         self.bounds.set(Some(bounds));
         bounds

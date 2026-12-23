@@ -24,8 +24,9 @@ use windows_sys::Win32::{
 };
 
 use crate::{
-    pet::{InactivityTimeout, ReactionInterval, ReminderSettings, Size, Speech},
+    pet::{InactivityTimeout, PetCommand, ReactionInterval, ReminderSettings, Size, Speech},
     text::Locale,
+    windows::plush::Character,
 };
 
 use super::{
@@ -52,6 +53,8 @@ const NOTIFICATIONS_DISABLED: usize = 13;
 const NOTIFICATIONS_ENABLED: usize = 14;
 const INACTIVITY_PAUSE_DISABLED: usize = 15;
 const INACTIVITY_PAUSE_ENABLED: usize = 16;
+const NEW_YEAR_OFF: usize = 17;
+const NEW_YEAR_ON: usize = 18;
 const COMMIT_SIZE: usize = 0x100;
 const ACTIVITY_MESSAGE: usize = 0x200;
 const INTERVAL_MESSAGE: usize = 0x400;
@@ -59,6 +62,7 @@ const REMINDER_INTERVAL: usize = 0x800;
 const REMINDER_TOGGLE: usize = 0x1000;
 const LANGUAGE_CHOICE: usize = 0x2000;
 const INACTIVITY_MESSAGE: usize = 0x4000;
+const CHARACTER_CHOICE: usize = 0x8000;
 const EYE_REMINDER: usize = 0x80;
 /// Сообщение с действием контрола и HWND отправителя.
 pub(super) const MESSAGE: u32 = WM_APP + 1;
@@ -81,6 +85,10 @@ pub(in crate::windows) enum Event {
     SetInactivityPause(bool),
     /// Меняет отправку системных уведомлений о перерывах.
     SetNotifications(bool),
+    /// Меняет праздничное оформление и все новогодние действия.
+    SetNewYear(bool),
+    /// Выбирает оформление питомца в основном окне.
+    SetCharacter(Character),
     /// Выбирает язык интерфейса или использование языка Windows.
     SetLanguage(Option<Locale>),
     /// Открывает условия лицензии.
@@ -104,41 +112,11 @@ pub(in crate::windows) enum Event {
     /// Показывает действия питомца в открытой панели.
     OpenActivities,
     /// Передаёт владельцу выбранное действие питомца.
-    Activity(ActivityCommand),
+    Activity(PetCommand),
     /// Завершает текущий экземпляр и запрашивает следующий запуск.
     Restart,
     /// Завершает приложение.
     Close,
-}
-
-/// Команда, выбранная на странице действий питомца.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(i32)]
-pub(in crate::windows) enum ActivityCommand {
-    /// Кормит питомца листом.
-    Feed = 20,
-    /// Укладывает питомца спать.
-    Sleep,
-    /// Запрашивает прыжок на кромку другого окна.
-    WindowJump,
-    /// Начинает игру с бумажным самолётиком.
-    PaperPlane,
-    /// Начинает игру со спрятанным листом.
-    HiddenLeaf,
-}
-
-impl ActivityCommand {
-    fn from_control(id: i32) -> Option<Self> {
-        [
-            Self::Feed,
-            Self::Sleep,
-            Self::WindowJump,
-            Self::PaperPlane,
-            Self::HiddenLeaf,
-        ]
-        .into_iter()
-        .find(|&command| command as i32 == id)
-    }
 }
 
 /// Принимает события только из текущего экземпляра панели.
@@ -159,8 +137,14 @@ pub(super) fn event(window: HWND, message: &MSG) -> Option<Event> {
             OPEN_LICENSE => Some(Event::OpenLicense),
             NOTIFICATIONS_DISABLED => Some(Event::SetNotifications(false)),
             NOTIFICATIONS_ENABLED => Some(Event::SetNotifications(true)),
+            NEW_YEAR_OFF => Some(Event::SetNewYear(false)),
+            NEW_YEAR_ON => Some(Event::SetNewYear(true)),
             INACTIVITY_PAUSE_DISABLED => Some(Event::SetInactivityPause(false)),
             INACTIVITY_PAUSE_ENABLED => Some(Event::SetInactivityPause(true)),
+            value if value & CHARACTER_CHOICE != 0 => {
+                let code = u32::try_from(value ^ CHARACTER_CHOICE).ok()?;
+                Character::from_code(code).map(Event::SetCharacter)
+            }
             value if value & INACTIVITY_MESSAGE != 0 => {
                 let minutes = (value ^ INACTIVITY_MESSAGE) as u32;
                 (InactivityTimeout::MIN_MINUTES..=InactivityTimeout::MAX_MINUTES)
@@ -193,7 +177,7 @@ pub(super) fn event(window: HWND, message: &MSG) -> Option<Event> {
             }
             value if value & ACTIVITY_MESSAGE != 0 => {
                 let id = i32::try_from(value ^ ACTIVITY_MESSAGE).ok()?;
-                ActivityCommand::from_control(id).map(Event::Activity)
+                super::contents::activity_command(id).map(Event::Activity)
             }
             value => {
                 let percent = value & !COMMIT_SIZE;
@@ -348,6 +332,10 @@ pub(super) unsafe extern "system" fn panel_proc(
             if notification != BN_CLICKED {
                 return 0;
             }
+            if let Some(character) = dashboard::character(id) {
+                post(hwnd, CHARACTER_CHOICE | character as usize);
+                return 0;
+            }
             match id {
                 AUTOSTART => post(hwnd, TOGGLE),
                 ICON_BUTTON => post(hwnd, TOGGLE_ICON),
@@ -361,17 +349,19 @@ pub(super) unsafe extern "system" fn panel_proc(
                 RESTART_BUTTON => post(hwnd, RESTART),
                 CLOSE_BUTTON => post(hwnd, CLOSE),
                 LICENSE => post(hwnd, OPEN_LICENSE),
-                dashboard::NOTIFICATIONS | INACTIVITY_TOGGLE => {
+                dashboard::NEW_YEAR | dashboard::NOTIFICATIONS | INACTIVITY_TOGGLE => {
                     // SAFETY: Флажок принадлежит текущему окну.
                     let checked = unsafe {
                         SendMessageW(GetDlgItem(hwnd, id), BM_GETCHECK, 0, 0)
                             == BST_CHECKED as isize
                     };
-                    let code = match (id == INACTIVITY_TOGGLE, checked) {
-                        (true, true) => INACTIVITY_PAUSE_ENABLED,
-                        (true, false) => INACTIVITY_PAUSE_DISABLED,
-                        (false, true) => NOTIFICATIONS_ENABLED,
-                        (false, false) => NOTIFICATIONS_DISABLED,
+                    let code = match (id, checked) {
+                        (dashboard::NEW_YEAR, true) => NEW_YEAR_ON,
+                        (dashboard::NEW_YEAR, false) => NEW_YEAR_OFF,
+                        (INACTIVITY_TOGGLE, true) => INACTIVITY_PAUSE_ENABLED,
+                        (INACTIVITY_TOGGLE, false) => INACTIVITY_PAUSE_DISABLED,
+                        (_, true) => NOTIFICATIONS_ENABLED,
+                        (_, false) => NOTIFICATIONS_DISABLED,
                     };
                     post(hwnd, code);
                 }
@@ -387,7 +377,7 @@ pub(super) unsafe extern "system" fn panel_proc(
                 id => {
                     let control = lparam as HWND;
                     // SAFETY: Оконная процедура проверяет код и дочерний HWND на потоке окна.
-                    if ActivityCommand::from_control(id).is_some()
+                    if super::contents::activity_command(id).is_some()
                         && !control.is_null()
                         && unsafe {
                             control == GetDlgItem(hwnd, id) && IsWindowEnabled(control) != 0
@@ -426,7 +416,11 @@ pub(super) unsafe extern "system" fn panel_proc(
                 let id = GetDlgCtrlID(lparam as HWND);
                 if matches!(
                     id,
-                    STRETCH_TOGGLE | EYES_TOGGLE | INACTIVITY_TOGGLE | dashboard::NOTIFICATIONS
+                    STRETCH_TOGGLE
+                        | EYES_TOGGLE
+                        | INACTIVITY_TOGGLE
+                        | dashboard::NOTIFICATIONS
+                        | dashboard::NEW_YEAR
                 ) && design::high_contrast_enabled()
                 {
                     return DefWindowProcW(hwnd, message, wparam, lparam);
@@ -458,6 +452,14 @@ pub(super) unsafe extern "system" fn panel_proc(
             let item = unsafe { &*(lparam as *const DRAWITEMSTRUCT) };
             if item.CtlType == ODT_COMBOBOX {
                 combo_skin::paint_item(item);
+            } else if let Some(character) = dashboard::character(item.CtlID as i32) {
+                // SAFETY: Кнопка и флажок принадлежат этой панели.
+                let festive = unsafe {
+                    let toggle = GetDlgItem(hwnd, dashboard::NEW_YEAR);
+                    !toggle.is_null()
+                        && SendMessageW(toggle, BM_GETCHECK, 0, 0) == BST_CHECKED as isize
+                };
+                design::paint_character(item, character, festive);
             } else {
                 design::paint_button(item, item.CtlID == PRIMARY_UPDATE_BUTTON as u32);
             }

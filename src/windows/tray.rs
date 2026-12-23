@@ -164,7 +164,7 @@ impl Tray {
         let data = NOTIFYICONDATAW {
             uFlags: NIF_INFO,
             dwInfoFlags: NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME,
-            szInfo: wide_text(kind.text()),
+            szInfo: wide_text(super::speech::reminder(kind)),
             szInfoTitle: wide_text(resource!(APP_NAME)),
             ..self.data()
         };

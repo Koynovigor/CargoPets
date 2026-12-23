@@ -3,14 +3,14 @@ use std::{env, fs, io, path::PathBuf};
 #[path = "tools/text_catalog.rs"]
 mod text_catalog;
 
-fn main() -> std::io::Result<()> {
+fn main() -> io::Result<()> {
     embed_text()?;
     let amber = "assets/brand/cargopets-amber.ico";
     let purple = "assets/brand/cargopets-purple.ico";
     println!("cargo:rerun-if-changed={amber}");
     println!("cargo:rerun-if-changed={purple}");
 
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut resource = winresource::WindowsResource::new();
         resource.set_icon(amber).set_icon_with_id(purple, "2");
         const RELEASE_VERSION: &str = "CARGOPETS_RELEASE_VERSION";

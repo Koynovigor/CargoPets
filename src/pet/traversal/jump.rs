@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crate::pet::{
     Desktop, Point, Pose, Size, WindowId,
-    animation::{self, Animation},
+    animation::{self, Animation, Sample},
     physics::{Fall, JumpTarget, WindowSupport, between, rising_y},
 };
 
@@ -29,6 +29,8 @@ struct JumpApproach {
 }
 
 impl Jump {
+    const APPROACH_SPEED: i32 = 120;
+
     /// Находит ближайшую цель, до которой траектория не пересекает другую опору.
     pub(in crate::pet) fn new(
         desktop: &Desktop,
@@ -43,9 +45,15 @@ impl Jump {
         Self::plan(feet, target, size, start, false)
     }
 
-    /// Возвращает выбранное окно и рассчитанную точку посадки до отрыва.
-    pub(in crate::pet) fn destination(self) -> WindowSupport {
-        self.goal
+    /// Начинает выбранный участок маршрута к угощению, сохраняя цель при пересчёте.
+    /// Возвращает `None`, если в клипе прыжка нет фазы отрыва.
+    pub(in crate::pet) fn for_food(
+        feet: Point,
+        target: JumpTarget,
+        size: Size,
+        start: Duration,
+    ) -> Option<Self> {
+        Self::plan(feet, target, size, start, true)
     }
 
     /// Пересчитывает путь до отрыва, сохраняя начатую фазу подготовки.
@@ -88,8 +96,7 @@ impl Jump {
         Self::plan(feet, target, size, start, self.keep_destination)
     }
 
-    /// Строит траекторию до заранее выбранной точки посадки.
-    pub(super) fn plan(
+    fn plan(
         feet: Point,
         target: JumpTarget,
         size: Size,
@@ -102,7 +109,7 @@ impl Jump {
             from: feet.x,
             start,
             end: start.saturating_add(Duration::from_secs_f64(
-                f64::from(distance) / f64::from(size.scale(120)),
+                f64::from(distance) / f64::from(size.scale(Self::APPROACH_SPEED)),
             )),
         });
         let body = Animation::new(
@@ -132,12 +139,9 @@ impl Jump {
     }
 
     /// Возвращает текущий кадр подхода, прыжка или падения.
-    pub(in crate::pet) fn pose(self, now: Duration) -> Pose {
+    pub(in crate::pet) fn pose(self, now: Duration) -> Sample {
         if let Some(walk) = self.walking(now) {
-            return animation::loop_pose(
-                animation::LEDGE_WALK,
-                now.saturating_sub(walk.start).as_millis(),
-            );
+            return animation::walking(now.saturating_sub(walk.start), Self::APPROACH_SPEED);
         }
         let time = self
             .body
@@ -152,7 +156,7 @@ impl Jump {
             });
         self.body
             .frame_at(time)
-            .map_or(Pose::Descent, |frame| frame.pose)
+            .unwrap_or_else(|| Pose::LedgeJumpReach.into())
     }
 
     /// Отражает спрайт влево по направлению подхода или прыжка.

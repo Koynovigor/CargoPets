@@ -1,7 +1,16 @@
 use std::ptr::null_mut;
 
 use super::*;
-use crate::windows::popup;
+use crate::{
+    pet::{Frame, Monitor, PetCommand, Season, Size, Speech},
+    windows::{
+        art::Surface,
+        brand::IconVariant,
+        menu::{Content, Event},
+        plush::Character,
+        popup, speech, tray,
+    },
+};
 use windows_sys::Win32::UI::{
     Input::KeyboardAndMouse::GetActiveWindow,
     WindowsAndMessaging::{
@@ -11,9 +20,81 @@ use windows_sys::Win32::UI::{
 };
 use windows_sys::Win32::{
     Foundation::{LPARAM, RECT},
-    UI::WindowsAndMessaging::{WM_APP, WM_CONTEXTMENU},
+    UI::WindowsAndMessaging::{MSG, WM_APP, WM_CONTEXTMENU, WM_INPUT},
 };
 use windows_sys::w;
+
+#[test]
+fn changing_local_time_requests_a_calendar_refresh_even_for_a_hidden_pet() {
+    let owner = Window::new(Point::new(0, 0), Size::NORMAL).unwrap();
+    let mut next = MSG::default();
+    // SAFETY: Посылаем владельцу безадресное уведомление и читаем его очередь на том же потоке.
+    unsafe {
+        SendMessageW(
+            owner.0,
+            windows_sys::Win32::UI::WindowsAndMessaging::WM_TIMECHANGE,
+            0,
+            0,
+        );
+        assert_ne!(
+            PeekMessageW(
+                &mut next,
+                owner.0,
+                window::CALENDAR_CHANGED,
+                window::CALENDAR_CHANGED,
+                PM_REMOVE
+            ),
+            0
+        );
+    }
+}
+
+#[test]
+fn an_explicit_party_handles_escape_and_leaves_other_keys_alone() {
+    use windows_sys::Win32::UI::{
+        Input::KeyboardAndMouse::{VK_ESCAPE, VK_SPACE},
+        WindowsAndMessaging::{IsWindowVisible, WM_KEYDOWN},
+    };
+    let origin = Point::new(150, 404);
+    let owner = Window::new(origin, Size::NORMAL).unwrap();
+    let desktop = Desktop::new(
+        Monitor::new(Point::new(0, 0), Point::new(800, 600), 560),
+        vec![],
+        vec![],
+    );
+    let mut pet = Pet::new(origin, Point::new(4, 4), Size::NORMAL, desktop);
+    let season = Season::local(2031, 12, 30, Duration::from_secs(3600));
+    pet.update(Action::SetSeason(season), Duration::ZERO);
+    let character = Character::default();
+    let mut display = Presentation::new(owner.0, &pet.view(Duration::ZERO), character).unwrap();
+    // SAFETY: Окно проверяется на том же потоке до освобождения владельца.
+    let visible = || unsafe { IsWindowVisible(owner.0) != 0 };
+    let key = |code: u16| MSG {
+        hwnd: owner.0,
+        message: WM_KEYDOWN,
+        wParam: code as usize,
+        ..Default::default()
+    };
+    assert!(visible());
+    assert!(!display.cancelled(&key(VK_ESCAPE)));
+
+    let start = Duration::from_millis(100);
+    pet.update(Action::Command(PetCommand::Celebrate), start);
+    let party = pet.view(start);
+    display.decorate(&party, character).unwrap();
+    display.present(owner.0, &party, character).unwrap();
+    assert!(!visible());
+    assert!(!display.cancelled(&key(VK_SPACE)));
+    assert!(display.cancelled(&key(VK_ESCAPE)));
+
+    let stop = Duration::from_millis(150);
+    pet.update(Action::EndScene, stop);
+    let solo = pet.view(stop);
+    display.decorate(&solo, character).unwrap();
+    display.present(owner.0, &solo, character).unwrap();
+    assert!(visible());
+    assert!(!display.cancelled(&key(VK_ESCAPE)));
+}
 
 #[test]
 fn queued_session_input_does_not_postpone_a_due_random_reaction() {
@@ -21,8 +102,8 @@ fn queued_session_input_does_not_postpone_a_due_random_reaction() {
     let window = Window::new(frame_origin, Size::NORMAL).unwrap();
     let mut usage = UsageInput::new(window.0).unwrap();
     let desktop = || {
-        crate::pet::Desktop::new(
-            crate::pet::Monitor::new(Point::new(0, 0), Point::new(1000, 940), 900),
+        Desktop::new(
+            Monitor::new(Point::new(0, 0), Point::new(1000, 940), 900),
             vec![],
             vec![],
         )
@@ -58,12 +139,21 @@ fn queued_session_input_does_not_postpone_a_due_random_reaction() {
 }
 
 #[test]
+fn both_reminders_have_distinct_nonempty_captions() {
+    let stretch = speech::reminder(Speech::Stretch);
+    let eyes = speech::reminder(Speech::RestEyes);
+    assert!(!stretch.trim().is_empty() && !eyes.trim().is_empty());
+    assert_ne!(stretch, eyes);
+}
+
+#[test]
 fn a_reminder_bubble_appears_above_the_pet_without_stealing_focus_and_clears() {
     let origin = starting_position(Size::NORMAL).unwrap();
     let owner = Window::new(origin, Size::NORMAL).unwrap();
     let frame = Frame {
         origin,
         pose: crate::pet::Pose::Idle,
+        blend: None,
         size: Size::NORMAL,
         mirrored: false,
     };
@@ -76,7 +166,7 @@ fn a_reminder_bubble_appears_above_the_pet_without_stealing_focus_and_clears() {
         owner.0,
         &mut surface,
         frame,
-        Some(crate::pet::Speech::Stretch.text()),
+        Some(speech::reminder(Speech::Stretch)),
         None,
         false,
     )
@@ -94,7 +184,7 @@ fn a_reminder_bubble_appears_above_the_pet_without_stealing_focus_and_clears() {
         )
     };
     // Верхняя строка кадра содержит прозрачное поле над головой.
-    let visible_top = origin.y + idle_visible_top();
+    let visible_top = surface.visible_bounds(frame).unwrap().top;
     assert!(
         (0..=popup::scale(4, dpi)).contains(&(visible_top - bounds.bottom)),
         "облачко должно быть рядом с видимой частью кадра"
@@ -110,14 +200,14 @@ fn a_reminder_bubble_appears_above_the_pet_without_stealing_focus_and_clears() {
         owner.0,
         &mut surface,
         large,
-        Some(crate::pet::Speech::Stretch.text()),
+        Some(speech::reminder(Speech::Stretch)),
         None,
         false,
     )
     .unwrap();
     // SAFETY: Реплика уже показана, RECT доступен для записи.
     unsafe { assert_ne!(GetWindowRect(hwnd, &mut bounds), 0) };
-    let visible_top = large.origin.y + 2 * idle_visible_top();
+    let visible_top = surface.visible_bounds(large).unwrap().top;
     assert!((0..=popup::scale(4, dpi)).contains(&(visible_top - bounds.bottom)));
 
     speech::Bubble::sync(&mut bubble, owner.0, &mut surface, frame, None, None, false).unwrap();
@@ -132,6 +222,7 @@ fn a_speech_bubble_grows_for_wrapped_text_and_shrinks_for_a_short_reply() {
     let frame = Frame {
         origin,
         pose: crate::pet::Pose::Idle,
+        blend: None,
         size: Size::NORMAL,
         mirrored: false,
     };
@@ -162,20 +253,6 @@ fn a_speech_bubble_grows_for_wrapped_text_and_shrinks_for_a_short_reply() {
     assert!(short[0] < long[0], "длинной реплике нужно больше ширины");
     assert!(short[1] < long[1], "реплика с переносом должна быть выше");
     assert_eq!(bounds_for("Привет!"), short);
-}
-
-fn idle_visible_top() -> i32 {
-    let mut reader = png::Decoder::new(std::io::Cursor::new(include_bytes!(
-        "../../../assets/cat/idle.png"
-    )))
-    .read_info()
-    .unwrap();
-    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
-    let frame = reader.next_frame(&mut pixels).unwrap();
-    pixels
-        .chunks_exact(frame.line_size)
-        .position(|row| row.iter().skip(3).step_by(4).any(|&alpha| alpha > 0))
-        .unwrap() as i32
 }
 
 #[test]
@@ -211,10 +288,11 @@ fn a_bubble_near_the_top_edge_leaves_the_context_menu_accessible() {
     let frame = Frame {
         origin,
         pose: crate::pet::Pose::Idle,
+        blend: None,
         size: Size::NORMAL,
         mirrored: false,
     };
-    let panel = Panel::open_for_pet(owner.0, frame, IconVariant::Amber).unwrap();
+    let panel = Panel::open_for_pet(owner.0, frame, IconVariant::Amber, None).unwrap();
     let mut bubble = None;
     let mut surface = Surface::new().unwrap();
     speech::Bubble::sync(
@@ -222,7 +300,7 @@ fn a_bubble_near_the_top_edge_leaves_the_context_menu_accessible() {
         owner.0,
         &mut surface,
         frame,
-        Some(crate::pet::Speech::RestEyes.text()),
+        Some(speech::reminder(Speech::RestEyes)),
         Some(panel.placement()),
         false,
     )
@@ -249,19 +327,19 @@ fn a_bubble_near_the_top_edge_leaves_the_context_menu_accessible() {
 fn a_context_menu_opened_at_the_screen_corner_leaves_the_pet_uncovered() {
     let origin = starting_position(Size::NORMAL).unwrap();
     let owner = Window::new(origin, Size::NORMAL).unwrap();
-    let mut panel = None;
-    open_pet_menu(
-        &mut panel,
+    let mut panel = Panel::open_for_pet(
         owner.0,
         Frame {
             origin,
             pose: crate::pet::Pose::Idle,
+            blend: None,
             size: Size::NORMAL,
             mirrored: false,
         },
         IconVariant::Amber,
-    );
-    let mut panel = panel.unwrap();
+        None,
+    )
+    .unwrap();
     let mut body = RECT::default();
     let mut menu = RECT::default();
     // SAFETY: Окна принадлежат текущему потоку, RECT доступны для записи.
@@ -287,6 +365,7 @@ fn a_context_menu_opened_at_the_screen_corner_leaves_the_pet_uncovered() {
         origin: Point::new(origin.x - 100, origin.y - 90),
         size: Size::from_percent(150),
         pose: crate::pet::Pose::Idle,
+        blend: None,
         mirrored: false,
     };
     assert!(panel.follow(new_frame, true).unwrap());
@@ -304,19 +383,19 @@ fn a_context_menu_opened_at_the_screen_corner_leaves_the_pet_uncovered() {
 #[test]
 fn the_pet_context_menu_offers_actions_and_a_settings_entry_immediately() {
     let owner = Window::new(Point::new(0, 0), Size::NORMAL).unwrap();
-    let mut panel = None;
-    open_pet_menu(
-        &mut panel,
+    let panel = Panel::open_for_pet(
         owner.0,
         Frame {
             origin: Point::new(0, 0),
             pose: crate::pet::Pose::Idle,
+            blend: None,
             size: Size::NORMAL,
             mirrored: false,
         },
         IconVariant::Amber,
-    );
-    let panel = panel.unwrap();
+        None,
+    )
+    .unwrap();
     // SAFETY: Меню и очередь сообщений принадлежат текущему потоку.
     unsafe {
         let menu = GetActiveWindow();
@@ -325,8 +404,7 @@ fn the_pet_context_menu_offers_actions_and_a_settings_entry_immediately() {
             resource!(wide FEED),
             resource!(wide SLEEP),
             resource!(wide WINDOW_JUMP),
-            resource!(wide PAPER_PLANE),
-            resource!(wide HIDDEN_LEAF),
+            resource!(wide FOOD_HUNT),
         ] {
             let command = FindWindowExW(menu, null_mut(), w!("BUTTON"), label);
             assert!(

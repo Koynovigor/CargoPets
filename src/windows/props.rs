@@ -23,7 +23,7 @@ use crate::text::resource;
 
 use crate::pet::{Prop, Props};
 
-use super::{CANCEL_PRESS, art::Surface, last_error};
+use super::{CANCEL_PRESS, art::Surface, last_error, plush::Character};
 
 const CLASS: windows_sys::core::PCWSTR = w!("CargoPets.Prop");
 const BASE_STYLE: u32 = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
@@ -35,6 +35,10 @@ pub(super) struct Layers {
 
 impl Layers {
     /// Регистрирует класс слоёв без создания видимых окон.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку регистрации класса окон реквизита.
     pub(super) fn new() -> io::Result<Self> {
         // SAFETY: Класс, имя и процедура остаются действительными на протяжении работы процесса.
         unsafe {
@@ -60,6 +64,10 @@ impl Layers {
     }
 
     /// Применяет изменения размещения и кадров без перерисовки неизменённых слоёв.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку создания, перемещения или отрисовки очередного слоя.
     pub(super) fn show(
         &mut self,
         owner: HWND,
@@ -87,13 +95,28 @@ impl Layers {
     }
 }
 
-struct Layer {
+/// Владеет одним прозрачным окном реквизита на потоке приложения.
+pub(super) struct Layer {
     hwnd: HWND,
-    shown: Option<Prop>,
+    shown: Option<(Prop, Option<Character>)>,
     interactive: bool,
 }
 
 impl Layer {
+    /// Создаёт неактивируемый слой сцены после регистрации класса в Layers.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку создания окна Win32.
+    pub(super) fn decoration() -> io::Result<Self> {
+        Self::new(null_mut(), false)
+    }
+
+    /// Возвращает дескриптор слоя до освобождения владельца.
+    pub(super) fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
     fn new(owner: HWND, interactive: bool) -> io::Result<Self> {
         // SAFETY: Владелец и класс принадлежат текущему процессу.
         let hwnd = unsafe {
@@ -123,7 +146,8 @@ impl Layer {
     }
 
     fn show(&mut self, surface: &mut Surface, prop: Prop) -> io::Result<()> {
-        if self.shown == Some(prop) {
+        let frame = (prop, surface.prop_character(prop.pose));
+        if self.shown == Some(frame) {
             return Ok(());
         }
         if self.interactive != prop.interactive {
@@ -150,7 +174,7 @@ impl Layer {
             // SAFETY: Новый кадр уже передан Win32, активация окна запрещена.
             unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
         }
-        self.shown = Some(prop);
+        self.shown = Some(frame);
         Ok(())
     }
 }

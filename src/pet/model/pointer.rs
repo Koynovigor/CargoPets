@@ -10,16 +10,16 @@ use crate::pet::{
 use super::{Motion, Pet, Press};
 
 impl Pet {
-    /// Начинает захват доступного листа или жест над телом питомца.
+    /// Начинает захват доступного угощения или жест над телом питомца.
     pub(super) fn press(&mut self, cursor: Point, now: Duration) {
         if self.visible && self.press.is_none() {
             self.affection.interrupt(false);
             self.stroke = None;
             self.restore_stretch = false;
-            if let Some(leaf) = self
-                .leaf
+            if let Some(food) = self
+                .food
                 .as_ref()
-                .and_then(|leaf| leaf.prop(self.size, None, now))
+                .and_then(|food| food.prop(self.size, None, now))
                 .filter(|prop| {
                     let radius = u64::from(self.size.scale(16).unsigned_abs());
                     let x = u64::from(prop.anchor.x.abs_diff(cursor.x));
@@ -30,15 +30,15 @@ impl Pet {
                         && x * x + y * y <= radius * radius
                 })
             {
-                self.press = Some(Press::Leaf {
+                self.press = Some(Press::Food {
                     cursor_start: cursor,
-                    anchor_start: leaf.anchor,
+                    anchor_start: food.anchor,
                     preview: None,
                 });
-                if let Some(leaf) = &mut self.leaf {
-                    leaf.retry(now);
+                if let Some(food) = &mut self.food {
+                    food.retry(now);
                 }
-                if matches!(self.motion, Motion::LeafWalk(_))
+                if matches!(self.motion, Motion::FoodWalk(_))
                     || matches!(self.motion, Motion::Jump(jump) if !jump.airborne(now))
                 {
                     self.motion = Motion::Resting;
@@ -48,13 +48,13 @@ impl Pet {
             self.press = Some(Press::Pending {
                 position: cursor,
                 at: now,
-                during_game: self.game.is_some() || self.leaf.is_some(),
+                during_game: self.food.is_some(),
             });
             if !matches!(self.motion, Motion::Sleeping(_)) {
                 self.motion = Motion::Resting;
             }
-            if let Some(leaf) = &mut self.leaf {
-                leaf.retry(now);
+            if let Some(food) = &mut self.food {
+                food.retry(now);
             }
         }
     }
@@ -71,16 +71,15 @@ impl Pet {
                     start, self.feet, at, cursor, now, self.size,
                 )));
                 self.motion = Motion::Resting;
-                self.game = None;
                 self.support = None;
                 self.affection.interrupt(true);
             }
-            Some(Press::Leaf {
+            Some(Press::Food {
                 cursor_start,
                 anchor_start,
                 preview,
             }) if preview.is_some() || self.crossed_threshold(cursor_start, cursor) => {
-                self.press = Some(Press::Leaf {
+                self.press = Some(Press::Food {
                     cursor_start,
                     anchor_start,
                     preview: Some(Point::new(
@@ -88,8 +87,8 @@ impl Pet {
                         anchor_start.y + (cursor.y - cursor_start.y),
                     )),
                 });
-                if let Some(leaf) = &mut self.leaf {
-                    leaf.retry(now);
+                if let Some(food) = &mut self.food {
+                    food.retry(now);
                 }
             }
             _ => {}
@@ -100,17 +99,17 @@ impl Pet {
         }
     }
 
-    /// Завершает жест, размещает лист или запускает реакцию на щелчок.
+    /// Завершает жест, размещает угощение или запускает реакцию на щелчок.
     pub(super) fn release(&mut self, cursor: Point, now: Duration) {
         self.move_pointer(cursor, now);
         let press = self.press.take();
-        if let Some(Press::Leaf {
+        if let Some(Press::Food {
             preview: Some(anchor),
             ..
         }) = press
-            && let Some(leaf) = &mut self.leaf
+            && let Some(food) = &mut self.food
         {
-            leaf.place(&self.desktop, anchor, self.size, now);
+            food.place(&self.desktop, anchor, self.size, now);
         }
         if matches!(
             press,

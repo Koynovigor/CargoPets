@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use super::{
     Point, Pose, Size,
-    animation::{self, Animation},
+    animation::{self, Animation, Sample},
 };
 
 const BRAKE_AFTER: Duration = Duration::from_millis(110);
@@ -166,18 +166,18 @@ impl Drag {
     }
 
     /// Возвращает видимую позу, направление зеркала и потребность в следующем кадре.
-    pub(super) fn view(&self, now: Duration) -> (Pose, bool, bool) {
+    pub(super) fn view(&self, now: Duration) -> (Sample, bool, bool) {
         let mirror = self.direction == Direction::Left;
         let brake_start = self.moved_at.saturating_add(BRAKE_AFTER);
         if now >= brake_start {
             return Animation::new(brake_start, animation::DRAG_BRAKE)
                 .frame_at(now)
-                .map_or((Pose::DragBrakeHeld, mirror, false), |cel| {
-                    (cel.pose, mirror, true)
+                .map_or((Pose::DragBrakeHeld.into(), mirror, false), |cel| {
+                    (cel, mirror, true)
                 });
         }
         if let Some(frame) = self.turn.and_then(|turn| turn.frame_at(now)) {
-            return (frame.pose, false, true);
+            return (frame, mirror, true);
         }
         let frames = match self.direction {
             Direction::Left | Direction::Right => animation::DRAG_RUN,

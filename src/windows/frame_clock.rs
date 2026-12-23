@@ -2,7 +2,7 @@ use std::{
     io,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr::{null, null_mut},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use windows_sys::Win32::{
@@ -36,28 +36,16 @@ impl FrameClock {
     ///
     /// Возвращает ошибку, если Windows не может создать таймер.
     pub(super) fn new() -> io::Result<Self> {
-        // SAFETY: Нулевые указатели задают собственный неименованный таймер без наследования.
-        let mut handle = unsafe {
-            CreateWaitableTimerExW(
-                null(),
-                null(),
-                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                TIMER_ALL_ACCESS,
-            )
-        };
-        if handle.is_null() {
-            // SAFETY: Нулевой флаг создаёт таймер с обычным разрешением на старых версиях Windows.
-            handle = unsafe { CreateWaitableTimerExW(null(), null(), 0, TIMER_ALL_ACCESS) };
-        }
-        if handle.is_null() {
-            return Err(last_error(resource!(OP_TIMER_CREATE)));
-        }
-        // SAFETY: Успешный CreateWaitableTimerExW передал новый дескриптор в исключительное владение.
-        let timer = unsafe { OwnedHandle::from_raw_handle(handle) };
-        Ok(Self {
+        let timer =
+            create_timer(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION).or_else(|_| create_timer(0))?;
+        Ok(Self::with_timer(timer))
+    }
+
+    fn with_timer(timer: OwnedHandle) -> Self {
+        Self {
             timer,
             armed: false,
-        })
+        }
     }
 
     /// Планирует один следующий кадр либо прекращает ожидание кадров.
@@ -66,13 +54,30 @@ impl FrameClock {
     ///
     /// Возвращает ошибку, если таймер не удалось запустить или отменить.
     pub(super) fn set_needed(&mut self, needed: bool) -> io::Result<()> {
+        self.plan(needed, FRAME_DELAY)
+    }
+
+    /// Планирует кадр полноэкранной сцены с учётом уже затраченного времени отрисовки.
+    /// Оставляет промежуток для сообщений, даже если вывод занял больше 1/60 секунды.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку установки однократного таймера.
+    pub(super) fn scene_frame(&mut self, rendered: Duration) -> io::Result<()> {
+        let delay = Duration::from_micros(16_667)
+            .saturating_sub(rendered)
+            .max(Duration::from_millis(2));
+        self.plan(true, -((delay.as_nanos() / 100) as i64))
+    }
+
+    fn plan(&mut self, needed: bool, delay: i64) -> io::Result<()> {
         if needed == self.armed {
             return Ok(());
         }
         let handle = self.timer.as_raw_handle();
         if needed {
             // SAFETY: Дескриптор открыт, срок передаётся по живой ссылке, обратного вызова нет.
-            if unsafe { SetWaitableTimer(handle, &FRAME_DELAY, 0, None, null(), 0) } == 0 {
+            if unsafe { SetWaitableTimer(handle, &delay, 0, None, null(), 0) } == 0 {
                 return Err(last_error(resource!(OP_TIMER_START)));
             }
         } else {
@@ -148,12 +153,20 @@ impl FrameClock {
     }
 }
 
+fn create_timer(flags: u32) -> io::Result<OwnedHandle> {
+    // SAFETY: Нулевые указатели задают собственный неименованный таймер без наследования.
+    let handle = unsafe { CreateWaitableTimerExW(null(), null(), flags, TIMER_ALL_ACCESS) };
+    if handle.is_null() {
+        return Err(last_error(resource!(OP_TIMER_CREATE)));
+    }
+    // SAFETY: CreateWaitableTimerExW передал новый дескриптор в исключительное владение.
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
 #[cfg(test)]
 mod tests {
-    use std::{thread, time::Duration};
-
     use windows_sys::Win32::{
-        System::Threading::GetCurrentThreadId,
+        System::Threading::{CREATE_WAITABLE_TIMER_MANUAL_RESET, GetCurrentThreadId},
         UI::WindowsAndMessaging::{PM_NOREMOVE, PostThreadMessageW, WM_APP},
     };
 
@@ -161,29 +174,38 @@ mod tests {
 
     #[test]
     fn a_due_frame_is_served_with_pending_input_and_cancellation_leaves_input_available() {
-        let mut clock = FrameClock::new().unwrap();
+        // Ручной сброс сохраняет сигнал для очереди после того, как тест дождался кадра.
+        let timer = create_timer(CREATE_WAITABLE_TIMER_MANUAL_RESET).unwrap();
+        let signal = timer.try_clone().unwrap();
+        let mut clock = FrameClock::with_timer(timer);
+        let wait_for_frame = || {
+            // SAFETY: Отдельный дескриптор того же таймера открыт до конца проверки.
+            assert_eq!(
+                unsafe { WaitForSingleObject(signal.as_raw_handle(), 2000) },
+                WAIT_OBJECT_0
+            );
+        };
+        let post_input = || {
+            // SAFETY: Очередь принадлежит текущему потоку, тест передаёт только код сообщения.
+            assert_ne!(
+                unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_APP, 0, 0) },
+                0
+            );
+        };
         let mut queue = MSG::default();
         // SAFETY: PeekMessageW создаёт очередь текущего потока, буфер MSG доступен для записи.
         unsafe { PeekMessageW(&mut queue, null_mut(), 0, 0, PM_NOREMOVE) };
 
         clock.set_needed(true).unwrap();
-        thread::sleep(Duration::from_millis(60));
-        // SAFETY: Очередь принадлежит текущему потоку, тест передаёт только код сообщения.
-        assert_ne!(
-            unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_APP, 0, 0) },
-            0
-        );
+        wait_for_frame();
+        post_input();
         assert!(clock.next(None).unwrap().is_none());
         assert_eq!(clock.next(None).unwrap().unwrap().message, WM_APP);
 
         clock.set_needed(true).unwrap();
-        thread::sleep(Duration::from_millis(60));
+        wait_for_frame();
         clock.set_needed(false).unwrap();
-        // SAFETY: Очередь принадлежит текущему потоку, тест передаёт только код сообщения.
-        assert_ne!(
-            unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_APP, 0, 0) },
-            0
-        );
+        post_input();
         assert_eq!(clock.next(None).unwrap().unwrap().message, WM_APP);
     }
 }

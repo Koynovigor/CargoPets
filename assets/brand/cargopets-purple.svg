@@ -2,12 +2,12 @@
     <title>CargoPets desktop icon</title>
     <defs>
         <linearGradient id="gold" x1="125" y1="70" x2="365" y2="450" gradientUnits="userSpaceOnUse">
-            <stop stop-color="#FFDA92"/>
+            <stop offset="0" stop-color="#FFDA92"/>
             <stop offset="0.52" stop-color="#F3B55F"/>
             <stop offset="1" stop-color="#D98A3F"/>
         </linearGradient>
         <linearGradient id="plum" x1="132" y1="95" x2="365" y2="430" gradientUnits="userSpaceOnUse">
-            <stop stop-color="#9368A3"/>
+            <stop offset="0" stop-color="#9368A3"/>
             <stop offset="1" stop-color="#593B68"/>
         </linearGradient>
     </defs>

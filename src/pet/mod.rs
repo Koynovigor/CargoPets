@@ -1,18 +1,20 @@
 mod activity;
 mod animation;
-mod games;
+mod food;
 mod gesture;
-mod leaf;
 mod model;
+mod new_year;
 mod physics;
+mod random;
 mod routine;
 mod traversal;
 
 use std::time::Duration;
 
-pub(crate) use animation::Pose;
+pub(crate) use animation::{HAT, Pose};
 pub(crate) use model::Pet;
-pub(crate) use physics::{Desktop, Ledge, Monitor, Side, WindowId};
+pub(crate) use new_year::{Celebration, Gift, Scene, Season, Snow};
+pub(crate) use physics::{Desktop, Ledge, Monitor, Screen, Side, WindowId};
 pub(crate) use routine::{InactivityTimeout, ReactionInterval, ReminderSettings, Speech};
 
 // Координаты опоры лап в исходном холсте совпадают у всех поз.
@@ -80,6 +82,8 @@ pub(crate) struct Frame {
     pub(crate) origin: Point,
     /// Поза, которую необходимо показать в этой точке.
     pub(crate) pose: Pose,
+    /// Соседняя поза и её вес от 0 до 255 для связи ключевых положений.
+    pub(crate) blend: Option<(Pose, u8)>,
     /// Масштаб холста и позы.
     pub(crate) size: Size,
     /// Отражает спрайт для движения влево.
@@ -100,7 +104,7 @@ impl Frame {
 
 /// Входные события пользователя, рабочего стола и таймера.
 pub(crate) enum Action {
-    /// Нажатие левой кнопки на питомце или доступном для перетаскивания листе.
+    /// Нажатие левой кнопки на питомце или доступном для перетаскивания угощении.
     Press(Point),
     /// Движение курсора при удержании кнопки.
     Move(Point),
@@ -120,6 +124,10 @@ pub(crate) enum Action {
     SetReminder(Speech, ReminderSettings),
     /// Меняет время до паузы обоих напоминаний или отключает паузу при отсутствии ввода.
     SetInactivityPause(Option<InactivityTimeout>),
+    /// Применяет местный сезон с учётом флажка в полных настройках.
+    SetSeason(Option<Season>),
+    /// Прекращает праздничную сцену и возвращает обычный кадр.
+    EndScene,
     /// Показывает или скрывает питомца в текущем сеансе.
     SetVisible(bool),
     /// Заменяет геометрию опор снимком рабочего стола.
@@ -137,18 +145,22 @@ pub(crate) enum Action {
 }
 
 /// Команды, которые можно запустить из панели активностей.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PetCommand {
-    /// Предлагает питомцу веточку с двумя листьями.
+    /// Предлагает питомцу угощение на два укуса.
     Feed,
     /// Укладывает питомца спать на текущей опоре.
     Sleep,
     /// Прыгает на другую доступную кромку или подпрыгивает на месте.
     WindowJump,
-    /// Готовит и автоматически запускает бумажный самолётик.
-    PaperPlane,
-    /// Самостоятельно прокладывает путь к листу на доступной опоре.
-    HiddenLeaf,
+    /// Самостоятельно прокладывает путь к угощению на доступной опоре.
+    FoodHunt,
+    /// Открывает подарок и съедает угощение.
+    Gift,
+    /// Сразу запускает снегопад на всех экранах и погоню за снежинками.
+    Snowfall,
+    /// Собирает всех питомцев у ёлки.
+    Celebrate,
 }
 
 /// Один независимо расположенный слой на рабочем столе.
@@ -171,6 +183,12 @@ pub(crate) type Props = [Option<Prop>; 5];
 
 /// Состояние, необходимое адаптеру для отображения и планирования следующего кадра.
 pub(crate) struct View {
+    /// Текущая праздничная сцена и её состояние в момент показа.
+    pub(crate) scene: Option<Scene>,
+    /// Оставшееся время для отдельной декабрьской реплики без системного уведомления.
+    pub(crate) countdown: Option<Duration>,
+    /// Оформление питомца в разрешённый период.
+    pub(crate) festive: bool,
     /// Кадр, который должен быть видим пользователю.
     pub(crate) frame: Frame,
     /// Потребность в таймере для падения или видимой покадровой реакции.

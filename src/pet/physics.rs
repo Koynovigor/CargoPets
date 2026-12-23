@@ -134,6 +134,21 @@ impl Ledge {
     }
 }
 
+/// Физический экран и отрезок нижней опоры в глобальных координатах.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Screen {
+    /// Верхний левый угол монитора.
+    pub(crate) origin: Point,
+    /// Исключённый нижний правый угол.
+    pub(crate) end: Point,
+    /// Начало рабочей области по горизонтали.
+    pub(crate) left: i32,
+    /// Правая граница рабочей области.
+    pub(crate) right: i32,
+    /// Верх панели задач или низ рабочей области.
+    pub(crate) floor: i32,
+}
+
 /// Физические границы монитора, рабочая область и высота нижней опоры.
 #[derive(Clone, Copy)]
 pub(crate) struct Monitor {
@@ -144,6 +159,16 @@ pub(crate) struct Monitor {
 }
 
 impl Monitor {
+    fn screen(self) -> Screen {
+        Screen {
+            origin: self.top_left,
+            end: self.bottom_right,
+            left: self.work.0.x,
+            right: self.work.1.x,
+            floor: self.floor_y,
+        }
+    }
+
     /// Создаёт монитор с рабочим прямоугольником от физических границ до нижней опоры.
     pub(crate) const fn new(top_left: Point, bottom_right: Point, floor_y: i32) -> Self {
         Self {
@@ -517,8 +542,8 @@ impl Desktop {
         })
     }
 
-    /// Проверяет, что точка полёта находится на физическом экране.
-    pub(super) fn contains_flight_feet(&self, feet: Point) -> bool {
+    /// Проверяет точку лап на физическом экране, включая нижнюю границу опоры.
+    pub(super) fn contains_feet(&self, feet: Point) -> bool {
         self.monitors().any(|monitor| {
             monitor.contains(feet)
                 || (feet.y == monitor.floor_y
@@ -559,19 +584,8 @@ impl Desktop {
             } else {
                 arc.descent.y_at(time - ascent)
             };
-            self.contains_flight_feet(Point::new(x, y))
+            self.contains_feet(Point::new(x, y))
         })
-    }
-
-    /// Возвращает физические границы монитора у точки опоры.
-    pub(super) fn screen_bounds(&self, feet: Point) -> (Point, Point) {
-        let monitor = self.monitor_at(feet);
-        (monitor.top_left, monitor.bottom_right)
-    }
-
-    /// Возвращает рабочий прямоугольник монитора точки лап.
-    pub(super) fn work_bounds(&self, feet: Point) -> (Point, Point) {
-        self.monitor_at(feet).work
     }
 
     /// Возвращает высоту и открытый горизонтальный диапазон нижней опоры монитора.
@@ -609,6 +623,16 @@ impl Desktop {
         self.monitor_at(feet).floor_y
     }
 
+    /// Возвращает площадку ближайшего монитора для постановки у нижней опоры.
+    pub(super) fn screen(&self, feet: Point) -> Screen {
+        self.monitor_at(feet).screen()
+    }
+
+    /// Перечисляет физические экраны вместе с нижними опорами.
+    pub(super) fn screens(&self) -> impl Iterator<Item = Screen> + '_ {
+        self.monitors().map(Monitor::screen)
+    }
+
     fn monitor_at(&self, feet: Point) -> Monitor {
         self.monitors()
             // На стыке мониторов сохраняем опору, если лапы уже на её высоте.
@@ -622,6 +646,7 @@ impl Desktop {
 }
 
 /// Проверенная точка контакта и параметры пути к ней из текущего снимка рабочего стола.
+#[derive(Clone, Copy)]
 pub(super) struct JumpTarget {
     /// Окно и положение лап в открытом участке.
     pub(super) support: WindowSupport,
@@ -769,19 +794,9 @@ mod tests {
         let desktop = Desktop::new(primary, vec![secondary], vec![left_top]);
 
         let feet = Point::new(-1160, -95);
-        assert_eq!(
-            desktop.work_bounds(feet),
-            (Point::new(-1140, -55), Point::new(-35, 910))
-        );
-        assert_eq!(
-            desktop.screen_bounds(feet),
-            (Point::new(-1200, -100), Point::new(0, 950))
-        );
+        assert_eq!(desktop.walkable_floor(feet), (910, -1140..-35));
         assert_eq!(desktop.ground(feet), (feet, -80));
         assert_eq!(desktop.floor_y(feet), 910);
-        assert_eq!(
-            desktop.work_bounds(Point::new(100, 100)),
-            (Point::new(0, 0), Point::new(1400, 950))
-        );
+        assert_eq!(desktop.walkable_floor(Point::new(100, 100)), (950, 0..1400));
     }
 }

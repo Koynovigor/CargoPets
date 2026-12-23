@@ -148,12 +148,24 @@ begin
   Result := IntToStr(IconPage.SelectedValueIndex);
 end;
 
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Command, Legacy: String;
+begin
+  if CurStep <> ssPostInstall then Exit;
+  Legacy := '"' + ExpandConstant('{app}\CargoPets.exe') + '"';
+  if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'CargoPets', Command) and
+     (CompareText(Command, Legacy) = 0) and (Length(Legacy + ' --autostart') <= 260) then
+    RegWriteStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'CargoPets', Legacy + ' --autostart');
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Command: String;
 begin
   if (CurUninstallStep = usPostUninstall) and
      RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'CargoPets', Command) and
-     (CompareText(Command, '"' + ExpandConstant('{app}\CargoPets.exe') + '"') = 0) then
+     ((CompareText(Command, '"' + ExpandConstant('{app}\CargoPets.exe') + '"') = 0) or
+      (CompareText(Command, '"' + ExpandConstant('{app}\CargoPets.exe') + '" --autostart') = 0)) then
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'CargoPets');
 end;

@@ -4,13 +4,17 @@ mod autostart;
 mod brand;
 mod desktop;
 mod diagnostics;
+mod festival;
 mod frame_clock;
 mod menu;
+mod plush;
 mod pointer;
 mod popup;
 mod preferences;
 mod props;
 mod speech;
+#[cfg(test)]
+mod test_registry;
 mod tray;
 mod update;
 mod usage;
