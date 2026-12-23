@@ -32,7 +32,7 @@ use windows_sys::{
 use super::slider;
 use crate::{
     text::resource,
-    windows::{last_error, popup::TAIL},
+    windows::{last_error, plush::Character, popup::TAIL},
 };
 
 pub(super) use crate::windows::popup::{font, scale};
@@ -401,6 +401,101 @@ pub(super) fn paint_button(item: &DRAWITEMSTRUCT, primary: bool) {
         );
         RestoreDC(item.hDC, state);
     }
+}
+
+/// Рисует постоянный контур выбора и отдельное выделение клавиатурного фокуса.
+pub(super) fn paint_character(item: &DRAWITEMSTRUCT, kind: Character) {
+    use tiny_skia::Pixmap;
+    use windows_sys::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, SetDIBitsToDevice,
+    };
+    // SAFETY: Windows передаёт HWND и контекст живой дочерней кнопки.
+    let (dpi, selected) = unsafe {
+        (
+            panel_dpi(GetParent(item.hwndItem)),
+            GetWindowLongPtrW(item.hwndItem, GWLP_USERDATA) != 0,
+        )
+    };
+    let mut rect = item.rcItem;
+    let radius = scale(10, dpi);
+    fill(item.hDC, rect, SURFACE);
+    for (show, color) in [
+        (item.itemState & (ODS_FOCUS | ODS_SELECTED) != 0, TEXT),
+        (selected, ACCENT),
+    ] {
+        if show {
+            rounded(item.hDC, rect, radius, color);
+            let inset = scale(2, dpi);
+            rect.left += inset;
+            rect.top += inset;
+            rect.right -= inset;
+            rect.bottom -= inset;
+        }
+    }
+    rounded(item.hDC, rect, radius, CARD);
+    let h = item.rcItem.bottom - item.rcItem.top - scale(6, dpi);
+    if h <= 0 {
+        return;
+    }
+    let w = h * 9 / 10;
+    // На поток окна приходится не более одной миниатюры каждого оформления для текущего DPI.
+    thread_local! {
+        static THUMBNAILS: std::cell::RefCell<[Option<Pixmap>; Character::ALL.len()]> =
+            const { std::cell::RefCell::new([const { None }; Character::ALL.len()]) };
+    }
+    THUMBNAILS.with_borrow_mut(|cache| {
+        let entry = &mut cache[kind as usize];
+        if entry
+            .as_ref()
+            .is_none_or(|image| image.height() != h as u32)
+        {
+            let Some(mut image) = Pixmap::new(w as u32, h as u32) else {
+                return;
+            };
+            crate::windows::art::thumbnail(&mut image, kind);
+            let [r, g, b, _] = CARD.to_le_bytes();
+            for pixel in image.data_mut().as_chunks_mut::<4>().0 {
+                let [red, green, blue, a] = *pixel;
+                let over = |src: u8, bg: u8| {
+                    src.saturating_add(((255 - u16::from(a)) * u16::from(bg) / 255) as u8)
+                };
+                *pixel = [over(blue, b), over(green, g), over(red, r), 255];
+            }
+            *entry = Some(image);
+        }
+        let Some(image) = entry else {
+            return;
+        };
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // SAFETY: Синхронный вывод читает w × h пикселей BGRX из буфера текущего потока.
+        unsafe {
+            SetDIBitsToDevice(
+                item.hDC,
+                (rect.left + rect.right - w) / 2,
+                item.rcItem.bottom - h - scale(5, dpi),
+                w as u32,
+                h as u32,
+                0,
+                0,
+                0,
+                h as u32,
+                image.data().as_ptr().cast(),
+                &info,
+                DIB_RGB_COLORS,
+            );
+        }
+    });
 }
 
 /// Рисует шкалу, бегунок и видимый индикатор клавиатурного фокуса.

@@ -1,7 +1,6 @@
 use std::{
     cell::OnceCell,
-    collections::VecDeque,
-    io::{self, Cursor},
+    io,
     ptr::{NonNull, null_mut},
 };
 
@@ -19,26 +18,97 @@ use crate::text::resource;
 
 use crate::pet::{Frame, Point, Pose, Prop, Size};
 
-use super::last_error;
+use super::{
+    last_error,
+    plush::{self, Character},
+};
+use tiny_skia::Pixmap;
 
 const WIDTH: i32 = Size::NORMAL.width();
 const HEIGHT: i32 = Size::NORMAL.height();
 const MAX_WIDTH: i32 = WIDTH * Size::MAX_PERCENT as i32 / 100;
 const MAX_HEIGHT: i32 = HEIGHT * Size::MAX_PERCENT as i32 / 100;
-const CACHE_CAPACITY: usize = 12;
 
 include!("animation_catalog.rs");
 
-struct Sprite {
-    pixels: Box<[u8]>,
+/// Рисует миниатюру в общей позе покоя и в том же масштабе относительно холста, что и тело.
+pub(super) fn thumbnail(pixels: &mut Pixmap, character: Character) {
+    plush::draw(
+        pixels,
+        character,
+        Pose::Idle,
+        None,
+        ASSET_CANVASES[Pose::Idle.asset_index()],
+    );
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Artwork {
+    Body(Character),
+    Prop(Option<Character>),
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct Key {
+    pose: Pose,
+    blend: Option<(Pose, u8)>,
+    size: Size,
+    art: Artwork,
+}
+
+struct Layer {
+    key: Key,
+    pixels: Pixmap,
     bounds: OnceCell<[usize; 4]>,
 }
 
-impl Sprite {
-    fn visible_bounds(&self, width: usize, height: usize) -> [usize; 4] {
+impl Layer {
+    fn render(slot: &mut Option<Self>, key: Key) -> io::Result<&Self> {
+        let canvas = ASSET_CANVASES[key.pose.asset_index()];
+        let width = key.size.scale(canvas[0]).max(1);
+        let height = key.size.scale(canvas[1]).max(1);
+        let invalid = || io::Error::other(resource!(ERROR_FRAME_SIZE));
+        if width > MAX_WIDTH || height > MAX_HEIGHT {
+            return Err(invalid());
+        }
+        if slot.as_ref().is_none_or(|layer| {
+            layer.pixels.width() != width as u32 || layer.pixels.height() != height as u32
+        }) {
+            *slot = None;
+        }
+        let layer = if let Some(layer) = slot {
+            if layer.key == key {
+                return Ok(layer);
+            }
+            layer.key = key;
+            layer.bounds.take();
+            layer
+        } else {
+            slot.insert(Self {
+                key,
+                pixels: Pixmap::new(width as u32, height as u32).ok_or_else(invalid)?,
+                bounds: OnceCell::new(),
+            })
+        };
+        plush::draw(
+            &mut layer.pixels,
+            match key.art {
+                Artwork::Body(kind) | Artwork::Prop(Some(kind)) => kind,
+                Artwork::Prop(None) => Character::default(),
+            },
+            key.pose,
+            key.blend,
+            canvas,
+        );
+        Ok(layer)
+    }
+
+    fn visible_bounds(&self) -> [usize; 4] {
+        let width = self.pixels.width() as usize;
+        let height = self.pixels.height() as usize;
         *self.bounds.get_or_init(|| {
             let [mut left, mut top, mut right, mut bottom] = [width, height, 0, 0];
-            for (y, row) in self.pixels.chunks_exact(width * 4).enumerate() {
+            for (y, row) in self.pixels.data().chunks_exact(width * 4).enumerate() {
                 for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
                     if pixel[3] != 0 {
                         left = left.min(x);
@@ -57,49 +127,19 @@ impl Sprite {
     }
 }
 
-#[derive(Default)]
-struct SpriteCache {
-    entries: VecDeque<(Pose, Sprite)>,
-}
-
-impl SpriteCache {
-    fn get(&mut self, pose: Pose) -> io::Result<&Sprite> {
-        if let Some(position) = self.entries.iter().position(|(key, _)| *key == pose) {
-            return Ok(&self.entries[position].1);
-        }
-
-        let index = pose.asset_index();
-        let canvas = ASSET_CANVASES[index];
-        let mut pixels = decode(ASSET_SOURCES[index], canvas).map_err(|error| {
-            io::Error::other(resource!(format ERROR_FRAME_DECODE, pose = pose,
-                error = error
-            ))
-        })?;
-        if MIRROR_SOURCE.contains(&pose) {
-            orient_source(&mut pixels, canvas);
-        }
-        if self.entries.len() == CACHE_CAPACITY {
-            self.entries.pop_front();
-        }
-        let sprite = Sprite {
-            pixels,
-            bounds: OnceCell::new(),
-        };
-        Ok(&self.entries.push_back_mut((pose, sprite)).1)
-    }
-}
-
-/// Один буфер GDI для вывода слоёного окна и ленивый кэш готовых кадров.
+/// Буфер GDI и отдельные слои для тела и реквизита.
 pub(super) struct Surface {
     dc: HDC,
     bitmap: HBITMAP,
     previous: HGDIOBJ,
     bits: NonNull<u8>,
-    cache: SpriteCache,
+    character: Character,
+    body: Option<Layer>,
+    prop: Option<Layer>,
 }
 
 impl Surface {
-    /// Создаёт буфер вывода и оставляет декодирование кадров до их первого показа.
+    /// Создаёт буфер вывода и откладывает растеризацию до первого показа.
     pub(super) fn new() -> io::Result<Self> {
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -150,47 +190,59 @@ impl Surface {
             bitmap,
             previous,
             bits,
-            cache: SpriteCache::default(),
+            character: Character::default(),
+            body: None,
+            prop: None,
         })
     }
 
-    /// Показывает заданный кадр в окне адаптера с учётом позиции и прозрачности.
+    /// Меняет оформление следующего кадра без изменения положения или фазы.
+    pub(super) fn set_character(&mut self, character: Character) {
+        self.character = character;
+    }
+
+    fn body(&self, frame: Frame) -> Key {
+        Key {
+            pose: frame.pose,
+            blend: frame.blend,
+            size: frame.size,
+            art: Artwork::Body(self.character),
+        }
+    }
+
+    /// Показывает заданный кадр в окне с учётом позиции и прозрачности.
     pub(super) fn show(&mut self, hwnd: HWND, frame: Frame) -> io::Result<()> {
-        self.paint(
-            hwnd,
-            frame.pose,
-            frame.draw_origin(),
-            frame.size,
-            frame.mirrored,
-        )
+        self.paint(hwnd, self.body(frame), frame.draw_origin(), frame.mirrored)
     }
 
     /// Возвращает экранные границы видимых пикселей тела с учётом масштаба и отражения.
-    ///
-    /// # Errors
-    ///
-    /// Возвращает ошибку, если кадр невозможно декодировать.
     pub(super) fn visible_bounds(&mut self, frame: Frame) -> io::Result<RECT> {
-        let [width, height, _, _] = ASSET_CANVASES[frame.pose.asset_index()];
-        let (width, height) = (width as usize, height as usize);
-        let [mut left, top, mut right, bottom] =
-            self.cache.get(frame.pose)?.visible_bounds(width, height);
+        let key = self.body(frame);
+        let layer = Layer::render(&mut self.body, key)?;
+        let [mut left, top, mut right, bottom] = layer.visible_bounds();
         if frame.mirrored {
+            let width = layer.pixels.width() as usize;
             (left, right) = (width - right, width - left);
         }
         let origin = frame.draw_origin();
-        // Первая целевая координата, которая выбирает соответствующий исходный пиксель.
-        let scale_edge =
-            |edge: usize, target: i32, source| (edge * target as usize).div_ceil(source) as i32;
         Ok(RECT {
-            left: origin.x + scale_edge(left, frame.size.width(), width),
-            top: origin.y + scale_edge(top, frame.size.height(), height),
-            right: origin.x + scale_edge(right, frame.size.width(), width),
-            bottom: origin.y + scale_edge(bottom, frame.size.height(), height),
+            left: origin.x + left as i32,
+            top: origin.y + top as i32,
+            right: origin.x + right as i32,
+            bottom: origin.y + bottom as i32,
         })
     }
 
-    /// Показывает отдельный реквизит с его собственной растровой привязкой.
+    /// Возвращает оформление для предметов, меняющихся при выборе питомца.
+    pub(super) fn prop_character(&self, pose: Pose) -> Option<Character> {
+        matches!(
+            pose,
+            Pose::FoodFxTreat | Pose::MealFxWhole | Pose::MealFxBitten
+        )
+        .then_some(self.character)
+    }
+
+    /// Показывает отдельный реквизит с собственной точкой привязки.
     pub(super) fn show_prop(&mut self, hwnd: HWND, prop: Prop) -> io::Result<()> {
         let [width, _, mut x, y] = ASSET_CANVASES[prop.pose.asset_index()];
         if prop.mirrored {
@@ -200,30 +252,29 @@ impl Surface {
             prop.anchor.x - prop.size.scale(x),
             prop.anchor.y - prop.size.scale(y),
         );
-        self.paint(hwnd, prop.pose, origin, prop.size, prop.mirrored)
+        let key = Key {
+            pose: prop.pose,
+            blend: None,
+            size: prop.size,
+            art: Artwork::Prop(self.prop_character(prop.pose)),
+        };
+        self.paint(hwnd, key, origin, prop.mirrored)
     }
 
-    fn paint(
-        &mut self,
-        hwnd: HWND,
-        pose: Pose,
-        position: Point,
-        scale: Size,
-        mirrored: bool,
-    ) -> io::Result<()> {
-        let pixels = &self.cache.get(pose)?.pixels;
-        let [width, height, _, _] = ASSET_CANVASES[pose.asset_index()];
+    fn paint(&mut self, hwnd: HWND, key: Key, position: Point, mirrored: bool) -> io::Result<()> {
+        let slot = match key.art {
+            Artwork::Body(_) => &mut self.body,
+            Artwork::Prop(_) => &mut self.prop,
+        };
+        let pixels = &Layer::render(slot, key)?.pixels;
         let origin = POINT {
             x: position.x,
             y: position.y,
         };
         let size = SIZE {
-            cx: scale.scale(width).max(1),
-            cy: scale.scale(height).max(1),
+            cx: pixels.width() as i32,
+            cy: pixels.height() as i32,
         };
-        if size.cx > MAX_WIDTH || size.cy > MAX_HEIGHT {
-            return Err(io::Error::other(resource!(ERROR_FRAME_SIZE)));
-        }
         let source_origin = POINT::default();
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
@@ -238,13 +289,7 @@ impl Surface {
                 self.bits.as_ptr(),
                 (MAX_WIDTH * MAX_HEIGHT * 4) as usize,
             );
-            scale_into(
-                pixels,
-                [width as usize, height as usize],
-                target,
-                size,
-                mirrored,
-            );
+            copy_bgra(pixels, target, mirrored);
             if UpdateLayeredWindow(
                 hwnd,
                 null_mut(),
@@ -275,77 +320,17 @@ impl Drop for Surface {
     }
 }
 
-fn scale_into(
-    pixels: &[u8],
-    [width, height]: [usize; 2],
-    target: &mut [u8],
-    size: SIZE,
-    mirrored: bool,
-) {
-    let rows = target
-        .as_chunks_mut::<{ MAX_WIDTH as usize * 4 }>()
-        .0
-        .iter_mut();
-    for (y, target_row) in rows.take(size.cy as usize).enumerate() {
-        let src_y = y * height / size.cy as usize;
-        let offset = src_y * width * 4;
-        let source_row = &pixels[offset..offset + width * 4];
-        if size.cx as usize == width && !mirrored {
-            target_row[..source_row.len()].copy_from_slice(source_row);
-        } else {
-            for (x, pixel) in target_row
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .take(size.cx as usize)
-                .enumerate()
-            {
-                let src_x = x * width / size.cx as usize;
-                let src_x = if mirrored { width - 1 - src_x } else { src_x };
-                let start = src_x * 4;
-                pixel.copy_from_slice(&source_row[start..start + 4]);
-            }
-        }
-    }
-}
-
-fn decode(source: &[u8], [width, height, _, _]: [i32; 4]) -> io::Result<Box<[u8]>> {
-    let mut reader = png::Decoder::new(Cursor::new(source))
-        .read_info()
-        .map_err(io::Error::other)?;
-    let mut pixels = vec![0; (width * height * 4) as usize].into_boxed_slice();
-    let info = reader.next_frame(&mut pixels).map_err(io::Error::other)?;
-    if info.width != width as u32
-        || info.height != height as u32
-        || info.color_type != png::ColorType::Rgba
-        || info.bit_depth != png::BitDepth::Eight
+fn copy_bgra(pixels: &Pixmap, target: &mut [u8], mirrored: bool) {
+    let width = pixels.width() as usize;
+    for (row, out) in pixels
+        .data()
+        .chunks_exact(width * 4)
+        .zip(target.as_chunks_mut::<{ MAX_WIDTH as usize * 4 }>().0)
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            resource!(format ERROR_FRAME_FORMAT, width = width,
-                height = height
-            ),
-        ));
-    }
-
-    // Для UpdateLayeredWindow нужен BGRA с домножением цвета на альфа-канал.
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        let alpha = u16::from(pixel[3]);
-        for channel in &mut pixel[..3] {
-            *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+        for (i, &[r, g, b, a]) in row.as_chunks::<4>().0.iter().enumerate() {
+            let x = if mirrored { width - 1 - i } else { i };
+            out[x * 4..x * 4 + 4].copy_from_slice(&[b, g, r, a]);
         }
-        pixel.swap(0, 2);
-    }
-    Ok(pixels)
-}
-
-fn orient_source(pixels: &mut [u8], [width, _, anchor_x, _]: [i32; 4]) {
-    let axis = 2 * anchor_x;
-    let first = (axis - width + 1).max(0) as usize;
-    let last = axis.min(width - 1) as usize;
-    for row in pixels.chunks_exact_mut(width as usize * 4) {
-        // Каталог проверяет, что за пределами отражаемого диапазона есть только прозрачное поле.
-        row.as_chunks_mut::<4>().0[first..=last].reverse();
     }
 }
 
@@ -354,38 +339,259 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_running_pose_moves_the_muzzle_to_the_resolved_side_without_moving_the_anchor() {
-        let pose = Pose::DragRunNearContact;
-        let index = pose.asset_index();
-        let source = decode(ASSET_SOURCES[index], ASSET_CANVASES[index]).unwrap();
-        let mut cache = SpriteCache::default();
-        let right = &cache.get(pose).unwrap().pixels;
-        let pixel = |x: usize, y: usize| (y * 144 + x) * 4;
-        let left_muzzle = pixel(49, 110);
-        let right_muzzle = pixel(87, 110);
-        let anchor_column = pixel(68, 110);
-        assert_ne!(
-            &source[left_muzzle..left_muzzle + 4],
-            &source[right_muzzle..right_muzzle + 4]
-        );
-        assert_eq!(
-            &right[right_muzzle..right_muzzle + 4],
-            &source[left_muzzle..left_muzzle + 4]
-        );
-        assert_eq!(
-            &right[anchor_column..anchor_column + 4],
-            &source[anchor_column..anchor_column + 4]
+    fn the_tail_trails_the_pet_on_both_legs_of_a_walk() {
+        let mut surface = Surface::new().unwrap();
+        for kind in [Character::Giraffe, Character::RedPanda, Character::Calico] {
+            surface.set_character(kind);
+            for mirrored in [false, true] {
+                for pose in [
+                    Pose::LedgeWalkNearPlace,
+                    Pose::LedgeWalkFarPlace,
+                    Pose::DragRunNearPass,
+                ] {
+                    let frame = Frame {
+                        origin: Point::new(-68, -156),
+                        size: Size::NORMAL,
+                        pose,
+                        blend: None,
+                        mirrored,
+                    };
+                    let bounds = surface.visible_bounds(frame).unwrap();
+                    let (left, right) = (-bounds.left, bounds.right);
+                    assert!(
+                        if mirrored { right > left } else { left > right },
+                        "{kind:?} {pose:?} mirrored={mirrored}: {left} / {right}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sleeping_keeps_a_rounded_silhouette_on_the_same_support() {
+        let mut surface = Surface::new().unwrap();
+        for kind in Character::ALL {
+            surface.set_character(kind);
+            for percent in [20, 100, 200] {
+                let mut frame = Frame {
+                    origin: Point::new(0, 0),
+                    size: Size::from_percent(percent),
+                    pose: Pose::Idle,
+                    blend: None,
+                    mirrored: false,
+                };
+                let awake = surface.visible_bounds(frame).unwrap();
+                frame.pose = Pose::SleepEnterCurl;
+                let asleep = surface.visible_bounds(frame).unwrap();
+                assert!(
+                    asleep.bottom.abs_diff(awake.bottom) <= 1,
+                    "{kind:?} {percent}%"
+                );
+                let height = asleep.bottom - asleep.top;
+                let standing = awake.bottom - awake.top;
+                assert!(
+                    height * 100 >= standing * 85 && height < standing,
+                    "{kind:?} {percent}%: {standing} -> {height}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sloth_ears_follow_the_sides_below_a_continuous_crown() {
+        let mut pixels = Pixmap::new(WIDTH as u32, HEIGHT as u32).unwrap();
+        thumbnail(&mut pixels, Character::Sloth);
+        // Верх головы плавно расширяется до ушей, которые выступают только по бокам.
+        let (rows, _) = pixels.pixels().as_chunks::<{ WIDTH as usize }>();
+        let mut widths = Vec::new();
+        for row in &rows[..rows.len() * 2 / 3] {
+            let mut spans = row
+                .split(|p| p.alpha() < 128)
+                .filter(|span| !span.is_empty());
+            if let Some(head) = spans.next() {
+                assert!(spans.next().is_none(), "ears stick up above the crown");
+                widths.push(head.len());
+            }
+        }
+        assert!(
+            widths.windows(2).any(|pair| pair[1] < pair[0]),
+            "no ear contour above cheeks"
         );
     }
 
     #[test]
-    fn scaling_a_mirrored_sprite_samples_from_the_opposite_edge() {
-        let source = [10, 0, 0, 255, 20, 0, 0, 255, 30, 0, 0, 255];
-        let mut target = [255; MAX_WIDTH as usize * 4];
-        let size = SIZE { cx: 2, cy: 1 };
-        scale_into(&source, [3, 1], &mut target, size, true);
-        assert_eq!(&target[..8], &[30, 0, 0, 255, 20, 0, 0, 255]);
-        scale_into(&source, [3, 1], &mut target, size, false);
-        assert_eq!(&target[..8], &[10, 0, 0, 255, 20, 0, 0, 255]);
+    fn each_treat_has_a_distinct_silhouette_and_a_grabbable_bite_point() {
+        for percent in [20, 100, 200] {
+            let size = Size::from_percent(percent);
+            let pose = Pose::FoodFxTreat;
+            let canvas = ASSET_CANVASES[pose.asset_index()];
+            let mut silhouettes = std::collections::HashSet::new();
+            for character in Character::ALL {
+                let mut pixels = Pixmap::new(size.scale(32) as u32, size.scale(32) as u32).unwrap();
+                plush::draw(&mut pixels, character, pose, None, canvas);
+                let center = size.scale(16) as u32;
+                assert!(pixels.pixel(center, center).unwrap().alpha() > 0);
+                assert_eq!(pixels.pixel(0, 0).unwrap().alpha(), 0);
+                if percent >= 100 {
+                    let shape: Vec<_> = pixels.pixels().iter().map(|p| p.alpha() > 127).collect();
+                    assert!(silhouettes.insert(shape), "{character:?} at {percent}%");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn crouching_lowers_the_visible_head_while_the_feet_stay_planted() {
+        let mut surface = Surface::new().unwrap();
+        for percent in [20, 100, 200] {
+            let mut frame = Frame {
+                origin: Point::new(-500, 143),
+                pose: Pose::Crouch,
+                blend: Some((Pose::Idle, 255)),
+                size: Size::from_percent(percent),
+                mirrored: false,
+            };
+            let tall = surface.visible_bounds(frame).unwrap();
+            frame.blend = Some((Pose::Idle, 128));
+            let middle = surface.visible_bounds(frame).unwrap();
+            frame.blend = None;
+            let low = surface.visible_bounds(frame).unwrap();
+            assert!(tall.top < middle.top && middle.top < low.top, "{percent}%");
+            for bounds in [tall, middle, low] {
+                assert!((bounds.bottom - frame.origin.y - frame.size.scale(156)).abs() <= 1);
+            }
+        }
+    }
+
+    #[test]
+    fn changing_appearance_preserves_ground_and_clear_margins_in_either_direction() {
+        let mut surface = Surface::new().unwrap();
+        for percent in [20, 100, 200] {
+            let size = Size::from_percent(percent);
+            for character in Character::ALL {
+                surface.set_character(character);
+                let mut frame = Frame {
+                    origin: Point::new(-400, 275),
+                    pose: Pose::Idle,
+                    blend: None,
+                    size,
+                    mirrored: false,
+                };
+                let bounds = surface.visible_bounds(frame).unwrap();
+                let origin = frame.draw_origin();
+                assert!(
+                    bounds.left > origin.x && bounds.right < origin.x + size.width(),
+                    "{character:?} {percent}% {} {} {}",
+                    bounds.left - origin.x,
+                    bounds.right - origin.x,
+                    size.width()
+                );
+                assert!(bounds.top > origin.y && bounds.top < origin.y + size.height() / 2);
+                assert!((bounds.bottom - origin.y - size.scale(156)).abs() <= 1);
+                frame.mirrored = true;
+                let reflected = surface.visible_bounds(frame).unwrap();
+                let right = frame.draw_origin().x + size.width();
+                assert_eq!(right - reflected.right, bounds.left - origin.x);
+                assert_eq!(right - reflected.left, bounds.right - origin.x);
+                assert_eq!(reflected.bottom, bounds.bottom);
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_bite_removes_only_the_near_part_of_each_serving() {
+        // Окно порции и тело масштабируются раздельно. Сравниваем экранные точки.
+        for percent in [20, 100, 200] {
+            let size = Size::from_percent(percent);
+            for kind in Character::ALL {
+                for pose in [Pose::MealFxWhole, Pose::MealFxBitten] {
+                    let canvas = ASSET_CANVASES[pose.asset_index()];
+                    let [w, h, x, y] = canvas.map(|v| size.scale(v));
+                    let mut pixels = Pixmap::new(w as u32, h as u32).unwrap();
+                    plush::draw(&mut pixels, kind, pose, None, canvas);
+                    let covered = |mouth_x, mouth_y| {
+                        let px = x + size.scale(mouth_x) - size.scale(104);
+                        let py = y + size.scale(mouth_y) - size.scale(130);
+                        pixels.pixel(px as u32, py as u32).unwrap().alpha() > 0
+                    };
+                    assert_eq!(
+                        covered(96, 132),
+                        pose == Pose::MealFxWhole,
+                        "{kind:?} {pose:?} {percent}% near"
+                    );
+                    assert!(covered(112, 128), "{kind:?} {pose:?} {percent}% far");
+                    assert_eq!(pixels.pixel(0, 0).unwrap().alpha(), 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn chewing_keeps_the_head_steady_after_each_bite() {
+        use crate::pet::{Action, Desktop, Monitor, Pet, PetCommand};
+        use std::time::Duration;
+        let desktop = Desktop::new(
+            Monitor::new(Point::new(0, 0), Point::new(1200, 940), 900),
+            vec![],
+            vec![],
+        );
+        let mut pet = Pet::new(
+            Point::new(700, 744),
+            Point::new(4, 4),
+            Size::NORMAL,
+            desktop,
+        );
+        pet.update(Action::Command(PetCommand::Feed), Duration::ZERO);
+        let mut surface = Surface::new().unwrap();
+        for chew in [719, 1353] {
+            let view = |ms| pet.view(Duration::from_millis(ms));
+            let before = surface.visible_bounds(view(chew - 1).frame).unwrap();
+            let after = surface.visible_bounds(view(chew).frame).unwrap();
+            assert!(
+                before.top.abs_diff(after.top) <= 1,
+                "{chew} ms: {} → {}",
+                before.top,
+                after.top
+            );
+        }
+    }
+
+    #[test]
+    fn props_cover_their_interaction_targets_and_leave_the_corners_clear() {
+        for (pose, x, y) in [
+            (Pose::FoodFxTreat, 16, 16),
+            (Pose::HeartFxRise, 16, 16),
+            (Pose::SleepFxZ, 17, 16),
+        ] {
+            let canvas = ASSET_CANVASES[pose.asset_index()];
+            for scale in [20, 100, 200] {
+                let size = Size::from_percent(scale);
+                let mut pixels =
+                    Pixmap::new(size.scale(canvas[0]) as u32, size.scale(canvas[1]) as u32)
+                        .unwrap();
+                plush::draw(&mut pixels, Character::default(), pose, None, canvas);
+                let alpha = |x, y| {
+                    pixels
+                        .pixel(size.scale(x) as u32, size.scale(y) as u32)
+                        .unwrap()
+                        .alpha()
+                };
+                assert!(alpha(x, y) > 0, "{pose:?} {scale}%");
+                assert_eq!(alpha(0, 0), 0, "{pose:?} {scale}%");
+            }
+        }
+    }
+
+    #[test]
+    fn facing_left_reflects_the_layer_preserving_premultiplied_opacity() {
+        let mut pixels = Pixmap::new(2, 1).unwrap();
+        pixels
+            .data_mut()
+            .copy_from_slice(&[123, 64, 0, 128, 0, 30, 204, 255]);
+        let mut target = [0; MAX_WIDTH as usize * 4];
+        copy_bgra(&pixels, &mut target, true);
+        assert_eq!(target[..8], [204, 30, 0, 255, 0, 64, 123, 128]);
+        copy_bgra(&pixels, &mut target, false);
+        assert_eq!(target[..8], [0, 64, 123, 128, 204, 30, 0, 255]);
     }
 }

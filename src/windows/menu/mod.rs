@@ -377,6 +377,11 @@ impl Panel {
         self.paint_page()
     }
 
+    /// Выделяет сохранённое оформление в сетке миниатюр.
+    pub(super) fn set_character(&self, character: crate::windows::plush::Character) {
+        dashboard::select_character(self.hwnd, character);
+    }
+
     /// Возвращает сохранённый выбор при сбое записи языка.
     pub(super) fn set_language(&self, language: Option<Locale>) {
         // SAFETY: Элементы списка добавлены в порядке кодов языка начиная с нулевого.

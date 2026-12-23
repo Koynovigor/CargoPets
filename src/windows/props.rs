@@ -23,7 +23,7 @@ use crate::text::resource;
 
 use crate::pet::{Prop, Props};
 
-use super::{CANCEL_PRESS, art::Surface, last_error};
+use super::{CANCEL_PRESS, art::Surface, last_error, plush::Character};
 
 const CLASS: windows_sys::core::PCWSTR = w!("CargoPets.Prop");
 const BASE_STYLE: u32 = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
@@ -89,7 +89,7 @@ impl Layers {
 
 struct Layer {
     hwnd: HWND,
-    shown: Option<Prop>,
+    shown: Option<(Prop, Option<Character>)>,
     interactive: bool,
 }
 
@@ -123,7 +123,8 @@ impl Layer {
     }
 
     fn show(&mut self, surface: &mut Surface, prop: Prop) -> io::Result<()> {
-        if self.shown == Some(prop) {
+        let frame = (prop, surface.prop_character(prop.pose));
+        if self.shown == Some(frame) {
             return Ok(());
         }
         if self.interactive != prop.interactive {
@@ -150,7 +151,7 @@ impl Layer {
             // SAFETY: Новый кадр уже передан Win32, активация окна запрещена.
             unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
         }
-        self.shown = Some(prop);
+        self.shown = Some(frame);
         Ok(())
     }
 }

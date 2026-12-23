@@ -12,20 +12,6 @@ It hops between windows, plays with you, and reminds you to take breaks.
   <img alt="CargoPets" src="assets/brand/cargopets-purple.png" width="30%"/>
 </p>
 
-## Pets
-
-### Zhirafik
-
-<p>
-  <img alt="CargoPets" src="assets/cat/airborne.png" width="12%"/>
-  <img alt="CargoPets" src="assets/cat/crouch.png" width="12%"/>
-  <img alt="CargoPets" src="assets/cat/descent.png" width="12%"/>
-  <img alt="CargoPets" src="assets/cat/idle.png" width="12%"/>
-  <img alt="CargoPets" src="assets/cat/landing.png" width="12%"/>
-  <img alt="CargoPets" src="assets/cat/recovery.png" width="12%"/>
-  <img alt="CargoPets" src="assets/cat/takeoff.png" width="12%"/>
-</p>
-
 ## Installation
 
 CargoPets runs on **Windows 11** and **Windows 10 version 1703 or later**.
@@ -44,6 +30,13 @@ See [LICENSE](LICENSE) for the full terms.
 
 ## Controls
 
+Opening CargoPets shows the pet and its settings.
+Click any of the eight thumbnails or use Tab and Space to choose one.
+The change takes effect immediately and CargoPets remembers your choice.
+Closing settings leaves the pet on the desktop.
+If you enable automatic startup, only the pet and the tray icon appear when you sign in to Windows.
+Open CargoPets again to bring back settings.
+
 | Action | Result |
 | --- | --- |
 | Left-click the pet | The pet jumps or wakes up. |
@@ -53,7 +46,9 @@ See [LICENSE](LICENSE) for the full terms.
 | Left-click the tray icon | Brings back the hidden pet. |
 | Right-click the tray icon | Opens a menu with **Open**, **Settings**, **Hide**, **Restart**, and **Close**. |
 
-The **Actions** menu lets you feed the pet, put it to sleep, and start **Paper plane**, **Hidden leaf**, or **Jump between windows**.
+Use the **Actions** menu to feed the pet, put it to sleep, or choose **Jump between windows** or **Find a treat**.
+Each pet has its own treat. Choose **Feed** to see the pet eat it in two bites.
+In **Find a treat**, drag the food to another window edge and the pet will look for a new route to it.
 The pet moves with the window it is standing on.
 When idle, it jumps and stretches on its own.
 

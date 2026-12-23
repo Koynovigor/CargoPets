@@ -57,8 +57,8 @@ pub(crate) enum Exit {
     Restart,
 }
 
-/// Показывает питомца и окно приложения в текущем сеансе.
-/// Повторный запуск передаёт запрос на открытие окна работающему экземпляру.
+/// Показывает питомца и при ручном запуске открывает настройки в текущем сеансе.
+/// Повторный ручной запуск передаёт запрос работающему экземпляру.
 ///
 /// # Errors
 ///
@@ -66,10 +66,16 @@ pub(crate) enum Exit {
 pub(crate) fn run() -> io::Result<Exit> {
     let mut language = preferences::load_language();
     apply_language(language);
+    let open_settings = autostart::opens_settings(std::env::args_os().nth(1).as_deref());
     let Some(_instance) = autostart::Instance::acquire()? else {
-        open_running_app();
+        if open_settings {
+            open_running_app();
+        }
         return Ok(Exit::Close);
     };
+    if let Err(error) = autostart::migrate() {
+        diagnostics::failure("settings.migrate-autostart", &error);
+    }
     let _watchdog = watchdog::Watchdog::start()
         .inspect_err(|error| diagnostics::failure("watchdog.start", error))
         .ok();
@@ -83,6 +89,8 @@ pub(crate) fn run() -> io::Result<Exit> {
     let mut saved_size = preferences::load_size();
     let origin = starting_position(saved_size)?;
     let mut surface = Surface::new()?;
+    let mut character = preferences::load_character();
+    surface.set_character(character);
     let window = Window::new(origin, saved_size)?;
     let hwnd = window.0;
     let epoch = Instant::now();
@@ -136,19 +144,24 @@ pub(crate) fn run() -> io::Result<Exit> {
         .inspect_err(|error| diagnostics::failure("update.startup-worker", error))
         .is_ok();
     let mut announce_update = false;
-    let mut app = Some(Panel::open_main(
-        hwnd,
-        shown,
-        Content::Settings(settings(
-            shown.size,
-            reaction_interval,
-            breaks,
-            language,
-            visible,
-            updater.status(),
-        )),
-        icon_variant,
-    )?);
+    let mut app = if open_settings {
+        Some(Panel::open_main(
+            hwnd,
+            shown,
+            Content::Settings(settings(
+                shown.size,
+                reaction_interval,
+                breaks,
+                language,
+                character,
+                visible,
+                updater.status(),
+            )),
+            icon_variant,
+        )?)
+    } else {
+        None
+    };
     let mut license: Option<LicenseWindow> = None;
 
     loop {
@@ -282,6 +295,23 @@ pub(crate) fn run() -> io::Result<Exit> {
                         breaks.notifications = enabled;
                         continue;
                     }
+                    Event::SetCharacter(choice) => {
+                        if choice == character {
+                            continue;
+                        }
+                        if let Err(error) = preferences::save_character(choice) {
+                            show_error("settings.appearance", &error);
+                            continue;
+                        }
+                        character = choice;
+                        active.set_character(choice);
+                        surface.set_character(choice);
+                        if visible {
+                            surface.show(hwnd, shown)?;
+                        }
+                        bubble = None;
+                        Action::Tick
+                    }
                     Event::SetLanguage(choice) => {
                         if choice == language {
                             continue;
@@ -299,6 +329,7 @@ pub(crate) fn run() -> io::Result<Exit> {
                                 reaction_interval,
                                 breaks,
                                 language,
+                                character,
                                 visible,
                                 updater.status(),
                             ),
@@ -396,6 +427,7 @@ pub(crate) fn run() -> io::Result<Exit> {
                                 reaction_interval,
                                 breaks,
                                 language,
+                                character,
                                 visible,
                                 updater.status(),
                             )),
@@ -434,23 +466,17 @@ pub(crate) fn run() -> io::Result<Exit> {
                         panel = None;
                         Action::Command(PetCommand::WindowJump)
                     }
-                    Event::Activity(
-                        command @ (ActivityCommand::PaperPlane | ActivityCommand::HiddenLeaf),
-                    ) => {
-                        let (command, unavailable) = match command {
-                            ActivityCommand::PaperPlane => {
-                                (PetCommand::PaperPlane, resource!(PLANE_UNAVAILABLE))
-                            }
-                            _ => (PetCommand::HiddenLeaf, resource!(LEAF_UNAVAILABLE)),
-                        };
-                        if !pet.can_play(command, epoch.elapsed()) {
-                            if let Err(error) = active.set_activity_status(unavailable) {
+                    Event::Activity(ActivityCommand::FoodHunt) => {
+                        if !pet.can_hunt_food(epoch.elapsed()) {
+                            if let Err(error) =
+                                active.set_activity_status(resource!(FOOD_UNAVAILABLE))
+                            {
                                 show_error("menu.activity-status", &error);
                             }
                             Action::Cancel
                         } else {
                             panel = None;
-                            Action::Command(command)
+                            Action::Command(PetCommand::FoodHunt)
                         }
                     }
                     Event::Restart | Event::Close => {
@@ -509,6 +535,7 @@ pub(crate) fn run() -> io::Result<Exit> {
                                 reaction_interval,
                                 breaks,
                                 language,
+                                character,
                                 visible,
                                 updater.status(),
                             )),
@@ -527,7 +554,7 @@ pub(crate) fn run() -> io::Result<Exit> {
                             Ok(false)
                                 if checking && updater.status() == update::Status::Available =>
                             {
-                                announce_update = true;
+                                announce_update = !automatic || open_settings;
                             }
                             Err(error) if !automatic => show_error("update.result", &error),
                             _ => {}
@@ -732,10 +759,12 @@ fn settings(
     reaction_interval: ReactionInterval,
     breaks: BreakPreferences,
     language: Option<Locale>,
+    character: crate::windows::plush::Character,
     visible: bool,
     update: update::Status,
 ) -> Settings {
     Settings {
+        character,
         size,
         reaction_interval,
         reminders: breaks.reminders,

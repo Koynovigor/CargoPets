@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crate::pet::{
     Point, Pose, Side, Size,
-    animation::{self, Animation},
+    animation::{self, Animation, Sample},
     physics::{WindowSupport, between},
 };
 
@@ -35,8 +35,9 @@ impl Walk {
             .filter(|(end, _)| end.abs_diff(x) >= minimum as u32)
             .min_by_key(|(end, _)| end.abs_diff(x))?;
         let target = limit.clamp(x - travel, x + travel);
-        let duration =
-            Duration::from_secs_f64(f64::from(target.abs_diff(x)) / f64::from(size.scale(72)));
+        let duration = Duration::from_secs_f64(
+            f64::from(target.abs_diff(x)) / f64::from(size.scale(animation::WALK_SPEED)),
+        );
         let stop = Animation::new(start.saturating_add(duration), animation::LEDGE_STOP);
         let look = target == limit && support.corner(side).is_some();
         let peek = look.then(|| Animation::new(stop.ends_at(), animation::LOOK_DOWN));
@@ -58,7 +59,7 @@ impl Walk {
         support: WindowSupport,
         size: Size,
         now: Duration,
-    ) -> Option<(Point, Option<Pose>)> {
+    ) -> Option<(Point, Option<Sample>)> {
         let window_x = support.window_origin.x;
         let from = window_x + self.from;
         let to = window_x + self.to;
@@ -75,13 +76,10 @@ impl Walk {
             let duration = stop_start.saturating_sub(self.start);
             (
                 between(from, to, elapsed, duration),
-                Some(animation::loop_pose(
-                    animation::LEDGE_WALK,
-                    elapsed.as_millis(),
-                )),
+                Some(animation::walking(elapsed, animation::WALK_SPEED)),
             )
         } else if let Some(frame) = self.stop.frame_at(now) {
-            (to, Some(frame.pose))
+            (to, Some(frame))
         } else if let Some(peek) = self.peek {
             let edge = if self.mirrored() {
                 to - clearance
@@ -99,7 +97,7 @@ impl Walk {
                 now.saturating_sub(back_start),
                 back_end - back_start,
             );
-            (x, peek.frame_at(now).map(|frame| frame.pose))
+            (x, peek.frame_at(now))
         } else {
             (to, None)
         };

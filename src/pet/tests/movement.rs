@@ -168,6 +168,60 @@ fn a_window_jump_passes_over_the_gap_and_lands_on_the_closest_window() {
 }
 
 #[test]
+fn following_a_continuously_moving_window_progresses_through_the_balance_reaction() {
+    let window = |x| desktop(vec![top(1, x, x + 250, 400)]);
+    let mut pet = Pet::new(
+        Point::new(332, 244),
+        Point::new(4, 4),
+        Size::NORMAL,
+        window(300),
+    );
+    pet.update(Action::SetDesktop(window(295)), at(20));
+    let initial = pet.view(at(20)).frame;
+    assert!(initial.mirrored);
+    let mut progressed = false;
+    for i in 2..=14 {
+        let now = at(20 * i);
+        pet.update(Action::SetDesktop(window(300 - 5 * i as i32)), now);
+        let frame = pet.view(now).frame;
+        assert_eq!(frame.origin.x, 332 - 5 * i as i32);
+        assert!(frame.mirrored);
+        progressed |= frame.pose != initial.pose;
+    }
+    assert!(progressed, "balance reaction kept restarting");
+    pet.update(Action::SetDesktop(window(245)), at(300));
+    assert!(!pet.view(at(300)).frame.mirrored);
+    pet.update(Action::Tick, at(1000));
+    assert!(!pet.view(at(1000)).needs_timer);
+}
+
+#[test]
+fn a_leftward_jump_faces_the_destination_until_the_paws_have_landed() {
+    let mut pet = Pet::new(
+        Point::new(252, 244),
+        Point::new(4, 4),
+        Size::NORMAL,
+        desktop(vec![top(1, 285, 445, 400), top(2, 135, 260, 400)]),
+    );
+    pet.update(Action::Command(PetCommand::WindowJump), at(0));
+    let mut cleared_gap = false;
+    for t in (10..1800).step_by(10) {
+        pet.update(Action::Tick, at(t));
+        let frame = pet.view(at(t)).frame;
+        let feet = Point::new(frame.origin.x + 68, frame.origin.y + 156);
+        if feet.y < 400 {
+            assert!(frame.mirrored, "flight at {t}");
+            cleared_gap |= (260..285).contains(&feet.x);
+        } else if cleared_gap {
+            assert!((135..260).contains(&feet.x));
+            assert!(frame.mirrored, "landing at {t}");
+            return;
+        }
+    }
+    panic!("the jump did not land on the left ledge");
+}
+
+#[test]
 fn a_jump_descends_to_the_first_exposed_replacement() {
     let source = top(1, 100, 260, 400);
     let mut pet = Pet::new(

@@ -64,6 +64,7 @@ fn a_reminder_bubble_appears_above_the_pet_without_stealing_focus_and_clears() {
     let frame = Frame {
         origin,
         pose: crate::pet::Pose::Idle,
+        blend: None,
         size: Size::NORMAL,
         mirrored: false,
     };
@@ -94,7 +95,7 @@ fn a_reminder_bubble_appears_above_the_pet_without_stealing_focus_and_clears() {
         )
     };
     // Верхняя строка кадра содержит прозрачное поле над головой.
-    let visible_top = origin.y + idle_visible_top();
+    let visible_top = surface.visible_bounds(frame).unwrap().top;
     assert!(
         (0..=popup::scale(4, dpi)).contains(&(visible_top - bounds.bottom)),
         "облачко должно быть рядом с видимой частью кадра"
@@ -117,7 +118,7 @@ fn a_reminder_bubble_appears_above_the_pet_without_stealing_focus_and_clears() {
     .unwrap();
     // SAFETY: Реплика уже показана, RECT доступен для записи.
     unsafe { assert_ne!(GetWindowRect(hwnd, &mut bounds), 0) };
-    let visible_top = large.origin.y + 2 * idle_visible_top();
+    let visible_top = surface.visible_bounds(large).unwrap().top;
     assert!((0..=popup::scale(4, dpi)).contains(&(visible_top - bounds.bottom)));
 
     speech::Bubble::sync(&mut bubble, owner.0, &mut surface, frame, None, None, false).unwrap();
@@ -132,6 +133,7 @@ fn a_speech_bubble_grows_for_wrapped_text_and_shrinks_for_a_short_reply() {
     let frame = Frame {
         origin,
         pose: crate::pet::Pose::Idle,
+        blend: None,
         size: Size::NORMAL,
         mirrored: false,
     };
@@ -162,20 +164,6 @@ fn a_speech_bubble_grows_for_wrapped_text_and_shrinks_for_a_short_reply() {
     assert!(short[0] < long[0], "длинной реплике нужно больше ширины");
     assert!(short[1] < long[1], "реплика с переносом должна быть выше");
     assert_eq!(bounds_for("Привет!"), short);
-}
-
-fn idle_visible_top() -> i32 {
-    let mut reader = png::Decoder::new(std::io::Cursor::new(include_bytes!(
-        "../../../assets/cat/idle.png"
-    )))
-    .read_info()
-    .unwrap();
-    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
-    let frame = reader.next_frame(&mut pixels).unwrap();
-    pixels
-        .chunks_exact(frame.line_size)
-        .position(|row| row.iter().skip(3).step_by(4).any(|&alpha| alpha > 0))
-        .unwrap() as i32
 }
 
 #[test]
@@ -211,6 +199,7 @@ fn a_bubble_near_the_top_edge_leaves_the_context_menu_accessible() {
     let frame = Frame {
         origin,
         pose: crate::pet::Pose::Idle,
+        blend: None,
         size: Size::NORMAL,
         mirrored: false,
     };
@@ -256,6 +245,7 @@ fn a_context_menu_opened_at_the_screen_corner_leaves_the_pet_uncovered() {
         Frame {
             origin,
             pose: crate::pet::Pose::Idle,
+            blend: None,
             size: Size::NORMAL,
             mirrored: false,
         },
@@ -287,6 +277,7 @@ fn a_context_menu_opened_at_the_screen_corner_leaves_the_pet_uncovered() {
         origin: Point::new(origin.x - 100, origin.y - 90),
         size: Size::from_percent(150),
         pose: crate::pet::Pose::Idle,
+        blend: None,
         mirrored: false,
     };
     assert!(panel.follow(new_frame, true).unwrap());
@@ -311,6 +302,7 @@ fn the_pet_context_menu_offers_actions_and_a_settings_entry_immediately() {
         Frame {
             origin: Point::new(0, 0),
             pose: crate::pet::Pose::Idle,
+            blend: None,
             size: Size::NORMAL,
             mirrored: false,
         },
@@ -325,8 +317,7 @@ fn the_pet_context_menu_offers_actions_and_a_settings_entry_immediately() {
             resource!(wide FEED),
             resource!(wide SLEEP),
             resource!(wide WINDOW_JUMP),
-            resource!(wide PAPER_PLANE),
-            resource!(wide HIDDEN_LEAF),
+            resource!(wide FOOD_HUNT),
         ] {
             let command = FindWindowExW(menu, null_mut(), w!("BUTTON"), label);
             assert!(

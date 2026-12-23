@@ -10,10 +10,10 @@ use super::{
     Action, Desktop, PAWS_X, PAWS_Y, PetCommand, Point, Size,
     activity::{Affection, Feeding, Stroking},
     animation::{self, Animation},
-    games::{Game, GameRandom},
+    food::{FoodRun, FoodWalk},
     gesture::{Drag, Stroke},
-    leaf::{LeafRun, LeafWalk},
     physics::{Fall, WindowSupport},
+    random::Random,
     routine::Routine,
     traversal::{Jump, Walk},
 };
@@ -24,12 +24,18 @@ enum Press {
         at: Duration,
         during_game: bool,
     },
-    Leaf {
+    Food {
         cursor_start: Point,
         anchor_start: Point,
         preview: Option<Point>,
     },
     Dragging(Drag),
+}
+
+#[derive(Clone, Copy)]
+enum Arrival {
+    Fall,
+    Jump { mirrored: bool },
 }
 
 enum Motion {
@@ -38,14 +44,14 @@ enum Motion {
     Reaction(Animation),
     Landing {
         animation: Animation,
-        walk_after: bool,
+        arrival: Arrival,
     },
     Riding(Animation, bool),
     Sleeping(Animation),
     Stroking(Stroking),
     Feeding(Feeding),
     Walk(Walk),
-    LeafWalk(LeafWalk),
+    FoodWalk(FoodWalk),
     Jump(Jump),
 }
 
@@ -60,10 +66,9 @@ pub(crate) struct Pet {
     restore_stretch: bool,
     jump_pending: bool,
     motion: Motion,
-    game: Option<Game>,
-    leaf: Option<LeafRun>,
-    game_random: GameRandom,
-    reaction_random: GameRandom,
+    food: Option<FoodRun>,
+    food_random: Random,
+    reaction_random: Random,
     routine: Routine,
     menu_open: bool,
     affection: Affection,
@@ -98,10 +103,9 @@ impl Pet {
             restore_stretch: false,
             jump_pending: false,
             motion: Motion::Resting,
-            game: None,
-            leaf: None,
-            game_random: GameRandom::new(seed),
-            reaction_random: GameRandom::new(seed),
+            food: None,
+            food_random: Random::new(seed),
+            reaction_random: Random::new(seed),
             routine: Routine::default(),
             menu_open: false,
             affection: Affection::default(),
@@ -139,8 +143,7 @@ impl Pet {
             self.stroke = None;
             self.motion = Motion::Resting;
         }
-        self.advance_game(now);
-        self.advance_leaf_walk(now);
+        self.advance_food_walk(now);
         match action {
             Action::Press(cursor) => self.press(cursor, now),
             Action::Move(cursor) => self.move_pointer(cursor, now),
@@ -165,8 +168,7 @@ impl Pet {
                     self.stroke = None;
                     self.jump_pending = false;
                     self.motion = Motion::Resting;
-                    self.game = None;
-                    self.leaf = None;
+                    self.food = None;
                     self.support = None;
                     self.affection.interrupt(true);
                 }
@@ -180,8 +182,7 @@ impl Pet {
             {
                 self.stroke = None;
                 self.affection.interrupt(true);
-                self.game = None;
-                self.leaf = None;
+                self.food = None;
                 self.motion = match command {
                     PetCommand::Feed => {
                         let care = Feeding::new(now);
@@ -192,37 +193,25 @@ impl Pet {
                 };
             }
             Action::Command(PetCommand::WindowJump) => self.jump_pending = self.visible,
-            Action::Command(PetCommand::PaperPlane) => {
-                if let Some(game) = self.start_plane(now) {
-                    self.stroke = None;
-                    self.affection.interrupt(true);
-                    self.restore_stretch = false;
-                    self.motion = Motion::Resting;
-                    self.leaf = None;
-                    self.game = Some(game);
-                }
-            }
-            Action::Command(PetCommand::HiddenLeaf) => {
-                let mut random = self.game_random;
+            Action::Command(PetCommand::FoodHunt) => {
+                let mut random = self.food_random;
                 let seed = random.next();
-                if let Some(site) = self.choose_leaf(now, seed) {
-                    self.game_random = random;
+                if let Some(site) = self.choose_food(now, seed) {
+                    self.food_random = random;
                     self.stroke = None;
                     self.affection.interrupt(true);
                     self.restore_stretch = false;
                     self.motion = Motion::Resting;
-                    self.game = None;
-                    self.leaf = Some(LeafRun::new(site));
+                    self.food = Some(FoodRun::new(site));
                 }
             }
             Action::Command(_) => {}
             Action::Tick | Action::UserInput | Action::MenuOpen(_) => {}
         }
-        self.advance_game(now);
         self.apply_gravity(now);
         self.advance_window_activity(now);
         self.start_requested_jump(now);
-        self.advance_leaf(now);
+        self.advance_food(now);
         self.affection.advance(now);
         if self.restore_stretch {
             self.stretch_after_restore(now);
@@ -235,15 +224,9 @@ impl Pet {
         self.routine.wake_at(self.visible)
     }
 
-    /// Проверяет наличие места для полёта или достижимого места для листа.
-    pub(crate) fn can_play(&self, command: PetCommand, now: Duration) -> bool {
-        match command {
-            PetCommand::PaperPlane => self.start_plane(now).is_some(),
-            PetCommand::HiddenLeaf => {
-                let mut random = self.game_random;
-                self.choose_leaf(now, random.next()).is_some()
-            }
-            _ => false,
-        }
+    /// Проверяет, можно ли сейчас начать поиск угощения на доступной опоре.
+    pub(crate) fn can_hunt_food(&self, now: Duration) -> bool {
+        let mut random = self.food_random;
+        self.choose_food(now, random.next()).is_some()
     }
 }

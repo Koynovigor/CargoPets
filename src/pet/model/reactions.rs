@@ -13,10 +13,9 @@ impl Pet {
         self.sync_reactions(now);
         if self.routine.reaction_due(now)
             && self.press.is_none()
-            && self.game.is_none()
-            && self.leaf.is_none()
+            && self.food.is_none()
             && self.seated_site().is_some()
-            && self.presentation(now).0 == Pose::Idle
+            && self.presentation(now).0.pose == Pose::Idle
         {
             let reaction = if self.reaction_random.next().is_multiple_of(2) {
                 animation::RESTORE_STRETCH

@@ -513,7 +513,7 @@ mod tests {
     }
 
     #[test]
-    fn a_docked_app_bar_limits_the_space_for_the_paper_plane() {
+    fn a_food_hunt_needs_enough_walkable_space_between_docked_bars() {
         let monitor = monitor_from_info(&MONITORINFO {
             rcMonitor: RECT {
                 left: 0,
@@ -522,9 +522,9 @@ mod tests {
                 bottom: 850,
             },
             rcWork: RECT {
-                left: 870,
+                left: 910,
                 top: 50,
-                right: 1000,
+                right: 950,
                 bottom: 800,
             },
             ..MONITORINFO::default()
@@ -536,7 +536,8 @@ mod tests {
             Size::NORMAL,
             Desktop::new(monitor, Vec::new(), Vec::new()),
         );
-        pet.update(Action::Command(PetCommand::PaperPlane), Duration::ZERO);
+        assert!(!pet.can_hunt_food(Duration::ZERO));
+        pet.update(Action::Command(PetCommand::FoodHunt), Duration::ZERO);
         pet.update(Action::Tick, Duration::from_millis(500));
         let view = pet.view(Duration::from_millis(500));
         assert_eq!(view.frame.origin, Point::new(862, 644));

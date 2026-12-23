@@ -1,7 +1,7 @@
 // Сгенерировано командой tools/pet_assets.py emit-rust.
 // Форматирование массивов сохраняет порядок и одну запись на элемент.
 
-/// Кадры выбранного набора персонажа.
+/// Ключевые позы тела и состояния реквизита.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pose {
     /// Кадр `baseline/airborne`.
@@ -18,12 +18,6 @@ pub(crate) enum Pose {
     Recovery,
     /// Кадр `baseline/takeoff`.
     Takeoff,
-    /// Кадр `branch_fx/bare`.
-    BranchFxBare,
-    /// Кадр `branch_fx/one_leaf`.
-    BranchFxOneLeaf,
-    /// Кадр `branch_fx/two_leaves`.
-    BranchFxTwoLeaves,
     /// Кадр `drag_brake/gather`.
     DragBrakeGather,
     /// Кадр `drag_brake/held`.
@@ -66,6 +60,8 @@ pub(crate) enum Pose {
     FeedBiteFirst,
     /// Кадр `feed/bite_second`.
     FeedBiteSecond,
+    /// Кадр `feed/chew_close`.
+    FeedChewClose,
     /// Кадр `feed/chew_first`.
     FeedChewFirst,
     /// Кадр `feed/chew_second`.
@@ -78,6 +74,26 @@ pub(crate) enum Pose {
     FeedReachSecond,
     /// Кадр `feed/swallow`.
     FeedSwallow,
+    /// Кадр `food_blocked/sad`.
+    FoodBlockedSad,
+    /// Кадр `food_found/bite`.
+    FoodFoundBite,
+    /// Кадр `food_found/chew`.
+    FoodFoundChew,
+    /// Кадр `food_found/notice`.
+    FoodFoundNotice,
+    /// Кадр `food_found/reach`.
+    FoodFoundReach,
+    /// Кадр `food_found/swallow`.
+    FoodFoundSwallow,
+    /// Кадр `food_fx/treat`.
+    FoodFxTreat,
+    /// Кадр `food_sniff/lower`.
+    FoodSniffLower,
+    /// Кадр `food_sniff/sniff_a`.
+    FoodSniffSniffA,
+    /// Кадр `food_sniff/sniff_b`.
+    FoodSniffSniffB,
     /// Кадр `heart_fx/fade`.
     HeartFxFade,
     /// Кадр `heart_fx/grow`.
@@ -102,26 +118,6 @@ pub(crate) enum Pose {
     LandSoftContact,
     /// Кадр `land_soft/spring_back`.
     LandSoftSpringBack,
-    /// Кадр `leaf_blocked/sad`.
-    LeafBlockedSad,
-    /// Кадр `leaf_found/bite`.
-    LeafFoundBite,
-    /// Кадр `leaf_found/chew`.
-    LeafFoundChew,
-    /// Кадр `leaf_found/notice`.
-    LeafFoundNotice,
-    /// Кадр `leaf_found/reach`.
-    LeafFoundReach,
-    /// Кадр `leaf_found/swallow`.
-    LeafFoundSwallow,
-    /// Кадр `leaf_fx/leaf`.
-    LeafFxLeaf,
-    /// Кадр `leaf_sniff/lower`.
-    LeafSniffLower,
-    /// Кадр `leaf_sniff/sniff_a`.
-    LeafSniffSniffA,
-    /// Кадр `leaf_sniff/sniff_b`.
-    LeafSniffSniffB,
     /// Кадр `ledge_jump/anticipate`.
     LedgeJumpAnticipate,
     /// Кадр `ledge_jump/launch`.
@@ -160,6 +156,10 @@ pub(crate) enum Pose {
     LookDownSafe,
     /// Кадр `look_down/withdraw`.
     LookDownWithdraw,
+    /// Кадр `meal_fx/bitten`.
+    MealFxBitten,
+    /// Кадр `meal_fx/whole`.
+    MealFxWhole,
     /// Кадр `pet_stroke/enjoy`.
     PetStrokeEnjoy,
     /// Кадр `pet_stroke/lean`.
@@ -168,14 +168,6 @@ pub(crate) enum Pose {
     PetStrokeNotice,
     /// Кадр `pet_stroke/release`.
     PetStrokeRelease,
-    /// Кадр `plane_fx/glide`.
-    PlaneFxGlide,
-    /// Кадр `plane_watch/finish`.
-    PlaneWatchFinish,
-    /// Кадр `plane_watch/notice`.
-    PlaneWatchNotice,
-    /// Кадр `plane_watch/ready`.
-    PlaneWatchReady,
     /// Кадр `restore_stretch/brace`.
     RestoreStretchBrace,
     /// Кадр `restore_stretch/relax`.
@@ -218,9 +210,6 @@ impl Pose {
         self as usize
     }
 }
-
-/// Привязка клипа `branch_fx` в исходном холсте тела.
-pub(super) const BRANCH_FX_ATTACHMENT: Point = Point::new(89, 116);
 
 /// Кадры клипа `click_jump` в порядке воспроизведения.
 #[rustfmt::skip]
@@ -284,14 +273,32 @@ pub(super) const FEED: &[Cel] = &[
     cel(Pose::FeedReachFirst, 221, 0),
     cel(Pose::FeedBiteFirst, 163, 0),
     cel(Pose::FeedChewFirst, 101, 0),
-    cel(Pose::FeedBiteFirst, 62, 0),
+    cel(Pose::FeedChewClose, 62, 0),
     cel(Pose::FeedChewFirst, 77, 0),
     cel(Pose::FeedReachSecond, 228, 0),
     cel(Pose::FeedBiteSecond, 163, 0),
     cel(Pose::FeedChewSecond, 104, 0),
-    cel(Pose::FeedBiteSecond, 65, 0),
+    cel(Pose::FeedChewClose, 65, 0),
     cel(Pose::FeedChewSecond, 78, 0),
     cel(Pose::FeedSwallow, 221, 0),
+];
+
+/// Кадры клипа `food_found` в порядке воспроизведения.
+#[rustfmt::skip]
+pub(super) const FOOD_FOUND: &[Cel] = &[
+    cel(Pose::FoodFoundNotice, 182, 0),
+    cel(Pose::FoodFoundReach, 163, 0),
+    cel(Pose::FoodFoundBite, 156, 0),
+    cel(Pose::FoodFoundChew, 221, 0),
+    cel(Pose::FoodFoundSwallow, 195, 0),
+];
+
+/// Кадры клипа `food_sniff` в порядке воспроизведения.
+#[rustfmt::skip]
+pub(super) const FOOD_SNIFF: &[Cel] = &[
+    cel(Pose::FoodSniffLower, 182, 0),
+    cel(Pose::FoodSniffSniffA, 137, 0),
+    cel(Pose::FoodSniffSniffB, 137, 0),
 ];
 
 /// Привязка клипа `heart_fx` в исходном холсте тела.
@@ -327,24 +334,6 @@ pub(super) const LAND_HARD: &[Cel] = &[
 pub(super) const LAND_SOFT: &[Cel] = &[
     cel(Pose::LandSoftContact, 98, 0),
     cel(Pose::LandSoftSpringBack, 111, 0),
-];
-
-/// Кадры клипа `leaf_found` в порядке воспроизведения.
-#[rustfmt::skip]
-pub(super) const LEAF_FOUND: &[Cel] = &[
-    cel(Pose::LeafFoundNotice, 182, 0),
-    cel(Pose::LeafFoundReach, 163, 0),
-    cel(Pose::LeafFoundBite, 156, 0),
-    cel(Pose::LeafFoundChew, 221, 0),
-    cel(Pose::LeafFoundSwallow, 195, 0),
-];
-
-/// Кадры клипа `leaf_sniff` в порядке воспроизведения.
-#[rustfmt::skip]
-pub(super) const LEAF_SNIFF: &[Cel] = &[
-    cel(Pose::LeafSniffLower, 182, 0),
-    cel(Pose::LeafSniffSniffA, 137, 0),
-    cel(Pose::LeafSniffSniffB, 137, 0),
 ];
 
 /// Кадры клипа `ledge_jump` в порядке воспроизведения.
@@ -386,6 +375,9 @@ pub(super) const LOOK_DOWN: &[Cel] = &[
     cel(Pose::LookDownSafe, 156, 0),
 ];
 
+/// Привязка клипа `meal_fx` в исходном холсте тела.
+pub(super) const MEAL_FX_ATTACHMENT: Point = Point::new(104, 130);
+
 /// Кадры клипа `pet_stroke` в порядке воспроизведения.
 #[rustfmt::skip]
 pub(super) const PET_STROKE: &[Cel] = &[
@@ -393,19 +385,6 @@ pub(super) const PET_STROKE: &[Cel] = &[
     cel(Pose::PetStrokeLean, 215, 0),
     cel(Pose::PetStrokeEnjoy, 273, 0),
     cel(Pose::PetStrokeRelease, 150, 0),
-];
-
-/// Кадры клипа `plane_finish` в порядке воспроизведения.
-#[rustfmt::skip]
-pub(super) const PLANE_FINISH: &[Cel] = &[
-    cel(Pose::PlaneWatchFinish, 208, 0),
-];
-
-/// Кадры клипа `plane_watch` в порядке воспроизведения.
-#[rustfmt::skip]
-pub(super) const PLANE_WATCH: &[Cel] = &[
-    cel(Pose::PlaneWatchNotice, 163, 0),
-    cel(Pose::PlaneWatchReady, 150, 0),
 ];
 
 /// Кадры клипа `restore_stretch` в порядке воспроизведения.
@@ -427,7 +406,7 @@ pub(super) const SLEEP_ENTER: &[Cel] = &[
 ];
 
 /// Привязка клипа `sleep_fx` в исходном холсте тела.
-pub(super) const SLEEP_FX_ATTACHMENT: Point = Point::new(109, 39);
+pub(super) const SLEEP_FX_ATTACHMENT: Point = Point::new(112, 53);
 
 /// Кадры клипа `sleep_wake` в порядке воспроизведения.
 #[rustfmt::skip]
@@ -452,39 +431,39 @@ pub(super) const WINDOW_RIDE: &[Cel] = &[
     cel(Pose::WindowRideRecover, 156, 0),
 ];
 
-/// Именованная точка исходного изображения.
+/// Именованная точка логического холста.
 #[derive(Clone, Copy)]
 pub(super) enum LandmarkName {
     /// Точка `contact`.
     Contact,
+    /// Точка `first_bite`.
+    FirstBite,
     /// Точка `head_top`.
     HeadTop,
-    /// Точка `leaf_tip_far`.
-    LeafTipFar,
-    /// Точка `leaf_tip_near`.
-    LeafTipNear,
     /// Точка `mouth`.
     Mouth,
+    /// Точка `second_bite`.
+    SecondBite,
 }
 
 #[rustfmt::skip]
 const LANDMARKS: &[(Pose, LandmarkName, Landmark)] = &[
-    (Pose::BranchFxOneLeaf, LandmarkName::LeafTipFar, Landmark::new(Point::new(35, 12), Point::new(8, 24), 64)),
-    (Pose::BranchFxTwoLeaves, LandmarkName::LeafTipFar, Landmark::new(Point::new(35, 12), Point::new(8, 24), 64)),
-    (Pose::BranchFxTwoLeaves, LandmarkName::LeafTipNear, Landmark::new(Point::new(15, 18), Point::new(8, 24), 64)),
-    (Pose::FeedBiteFirst, LandmarkName::Mouth, Landmark::new(Point::new(96, 110), Point::new(68, 156), 144)),
-    (Pose::FeedBiteSecond, LandmarkName::Mouth, Landmark::new(Point::new(116, 104), Point::new(68, 156), 144)),
-    (Pose::FeedReachFirst, LandmarkName::Mouth, Landmark::new(Point::new(94, 111), Point::new(68, 156), 144)),
-    (Pose::FeedReachSecond, LandmarkName::Mouth, Landmark::new(Point::new(113, 106), Point::new(68, 156), 144)),
+    (Pose::FeedBiteFirst, LandmarkName::Mouth, Landmark::new(Point::new(96, 132), Point::new(68, 156), 144)),
+    (Pose::FeedBiteSecond, LandmarkName::Mouth, Landmark::new(Point::new(112, 128), Point::new(68, 156), 144)),
+    (Pose::FeedReachFirst, LandmarkName::Mouth, Landmark::new(Point::new(94, 132), Point::new(68, 156), 144)),
+    (Pose::FeedReachSecond, LandmarkName::Mouth, Landmark::new(Point::new(110, 128), Point::new(68, 156), 144)),
+    (Pose::FoodFoundBite, LandmarkName::Mouth, Landmark::new(Point::new(104, 138), Point::new(68, 156), 144)),
+    (Pose::FoodFoundReach, LandmarkName::Mouth, Landmark::new(Point::new(101, 134), Point::new(68, 156), 144)),
+    (Pose::FoodFxTreat, LandmarkName::Contact, Landmark::new(Point::new(16, 16), Point::new(16, 16), 32)),
     (Pose::HeartReactionRelax, LandmarkName::HeadTop, Landmark::new(Point::new(71, 41), Point::new(68, 156), 144)),
     (Pose::HeartReactionSmile, LandmarkName::HeadTop, Landmark::new(Point::new(71, 41), Point::new(68, 156), 144)),
-    (Pose::LeafFoundBite, LandmarkName::Mouth, Landmark::new(Point::new(104, 138), Point::new(68, 156), 144)),
-    (Pose::LeafFoundReach, LandmarkName::Mouth, Landmark::new(Point::new(101, 134), Point::new(68, 156), 144)),
-    (Pose::LeafFxLeaf, LandmarkName::Contact, Landmark::new(Point::new(16, 16), Point::new(16, 16), 32)),
+    (Pose::MealFxBitten, LandmarkName::SecondBite, Landmark::new(Point::new(33, 23), Point::new(25, 25), 50)),
+    (Pose::MealFxWhole, LandmarkName::FirstBite, Landmark::new(Point::new(17, 27), Point::new(25, 25), 50)),
+    (Pose::MealFxWhole, LandmarkName::SecondBite, Landmark::new(Point::new(33, 23), Point::new(25, 25), 50)),
 ];
 
 impl Pose {
-    /// Возвращает обязательную точку в холсте после нормализации PNG.
+    /// Возвращает обязательную точку в холсте для правого направления.
     pub(super) const fn landmark(self, name: LandmarkName) -> Landmark {
         let mut index = 0;
         while index < LANDMARKS.len() {

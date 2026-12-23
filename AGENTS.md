@@ -42,7 +42,8 @@ These instructions apply throughout CargoPets.
   Review module dependencies and the size of the outward API when extending a component.
 - Use the [desktop design system](src/windows/menu/README.md#дизайн-система) when adding settings controls.
   Keep the design tokens and their documented roles in sync and verify mouse and keyboard behavior on Windows.
-- Open the main settings window and show the pet on application launch.
+- Open the main settings window and show the pet on manual launch.
+  Windows login uses `--autostart` to show only the pet and tray icon. Check both new and repeated launches and migrate only this copy's legacy Run command.
   Keep the pet running when the main window closes, and keep the pet menu Settings page limited to size, hide, and restart.
 - Keep the main settings window resizable, with DPI-aware layout, scrolling, and keyboard navigation at narrow sizes.
   Exercise controls in both one- and two-column layouts when the window changes.
@@ -96,7 +97,9 @@ These instructions apply throughout CargoPets.
 - Keep runtime dependencies and assets limited to what the application needs.
   For changes to input, rendering, or scheduling, check idle CPU time and working-set memory in a representative Windows run and record the conditions in [PLAN.md](PLAN.md).
 - Keep animation phases, frame requirements, anchors, and contact landmarks in the [animation catalog](assets/animation-catalog.json).
-  Check updated PNGs and review their clips at display scale using the [asset guide](docs/animation-assets.md).
+  Draw all eight appearances and props procedurally with Rust and tiny-skia, using the same timed poses and contact geometry.
+  Default to the newly drawn giraffe for new profiles and unknown choices.
+  Verify selection, legibility, transparent margins, anchors and motion at display scales using the [animation guide](docs/animation-assets.md).
 - Record serious application and platform failures, panics, native exceptions, and detected GUI stalls in the [local diagnostic journal](src/windows/diagnostics/README.md).
   Keep the current and previous logs beside the executable, each at most 128 KiB.
   Store safe operation identifiers and numeric error details without raw messages, input data, personal paths, or routine activity.

@@ -61,7 +61,11 @@ pub(super) fn update_frame(
     shown: Frame,
     next: Frame,
 ) -> io::Result<()> {
-    if shown.pose != next.pose || shown.size != next.size || shown.mirrored != next.mirrored {
+    if shown.pose != next.pose
+        || shown.blend != next.blend
+        || shown.size != next.size
+        || shown.mirrored != next.mirrored
+    {
         return surface.show(hwnd, next);
     }
     if shown.origin != next.origin {

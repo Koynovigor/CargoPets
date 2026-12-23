@@ -517,8 +517,8 @@ impl Desktop {
         })
     }
 
-    /// Проверяет, что точка полёта находится на физическом экране.
-    pub(super) fn contains_flight_feet(&self, feet: Point) -> bool {
+    /// Проверяет точку лап на физическом экране, включая нижнюю границу опоры.
+    pub(super) fn contains_feet(&self, feet: Point) -> bool {
         self.monitors().any(|monitor| {
             monitor.contains(feet)
                 || (feet.y == monitor.floor_y
@@ -559,19 +559,8 @@ impl Desktop {
             } else {
                 arc.descent.y_at(time - ascent)
             };
-            self.contains_flight_feet(Point::new(x, y))
+            self.contains_feet(Point::new(x, y))
         })
-    }
-
-    /// Возвращает физические границы монитора у точки опоры.
-    pub(super) fn screen_bounds(&self, feet: Point) -> (Point, Point) {
-        let monitor = self.monitor_at(feet);
-        (monitor.top_left, monitor.bottom_right)
-    }
-
-    /// Возвращает рабочий прямоугольник монитора точки лап.
-    pub(super) fn work_bounds(&self, feet: Point) -> (Point, Point) {
-        self.monitor_at(feet).work
     }
 
     /// Возвращает высоту и открытый горизонтальный диапазон нижней опоры монитора.
@@ -769,19 +758,9 @@ mod tests {
         let desktop = Desktop::new(primary, vec![secondary], vec![left_top]);
 
         let feet = Point::new(-1160, -95);
-        assert_eq!(
-            desktop.work_bounds(feet),
-            (Point::new(-1140, -55), Point::new(-35, 910))
-        );
-        assert_eq!(
-            desktop.screen_bounds(feet),
-            (Point::new(-1200, -100), Point::new(0, 950))
-        );
+        assert_eq!(desktop.walkable_floor(feet), (910, -1140..-35));
         assert_eq!(desktop.ground(feet), (feet, -80));
         assert_eq!(desktop.floor_y(feet), 910);
-        assert_eq!(
-            desktop.work_bounds(Point::new(100, 100)),
-            (Point::new(0, 0), Point::new(1400, 950))
-        );
+        assert_eq!(desktop.walkable_floor(Point::new(100, 100)), (950, 0..1400));
     }
 }

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use super::{
     Frame, Point, Pose, Prop, Props, Size,
-    animation::{self, Animation},
+    animation::{self, Animation, Sample},
 };
 
 const STROKE_ONSET: Duration = Duration::from_millis(160);
@@ -43,9 +43,9 @@ impl Stroking {
     }
 
     /// Показывает покой до начала, затем сохраняет позу удовольствия до отпускания.
-    pub(super) fn pose(self, now: Duration) -> Option<Pose> {
+    pub(super) fn pose(self, now: Duration) -> Option<Sample> {
         if now < self.begins_at {
-            return Some(Pose::Idle);
+            return Some(Pose::Idle.into());
         }
         let time = if now < self.release_at {
             now.min(
@@ -56,7 +56,7 @@ impl Stroking {
             self.authored_release
                 .saturating_add(now.saturating_sub(self.release_at))
         };
-        self.body.frame_at(time).map(|frame| frame.pose)
+        self.body.frame_at(time)
     }
 
     /// Возвращает момент окончания финальной фазы.
@@ -66,7 +66,7 @@ impl Stroking {
     }
 }
 
-/// Показывает кормление веточкой относительно текущей опоры.
+/// Показывает кормление относительно текущей опоры.
 #[derive(Clone, Copy)]
 pub(super) struct Feeding {
     body: Animation,
@@ -81,8 +81,8 @@ impl Feeding {
     }
 
     /// Возвращает текущую позу или отсутствие после завершения действия.
-    pub(super) fn pose(self, now: Duration) -> Option<Pose> {
-        self.body.frame_at(now).map(|frame| frame.pose)
+    pub(super) fn pose(self, now: Duration) -> Option<Sample> {
+        self.body.frame_at(now)
     }
 
     /// Возвращает момент окончания ухода по таймингу клипа.
@@ -90,19 +90,17 @@ impl Feeding {
         self.body.ends_at()
     }
 
-    /// Выбирает кадр ветки по достигнутой фазе кормления.
+    /// Убирает часть порции при первом укусе и остаток при втором, даже если кадры пропущены.
     pub(super) fn show_props(self, now: Duration, body: Frame, props: &mut Props) {
-        if self.pose(now).is_none_or(|pose| pose == Pose::FeedSwallow) {
+        if self.reached(Pose::FeedBiteSecond, now) {
             return;
         }
-        let pose = if self.reached(Pose::FeedBiteSecond, now) {
-            Pose::BranchFxBare
-        } else if self.reached(Pose::FeedBiteFirst, now) {
-            Pose::BranchFxOneLeaf
+        let pose = if self.reached(Pose::FeedBiteFirst, now) {
+            Pose::MealFxBitten
         } else {
-            Pose::BranchFxTwoLeaves
+            Pose::MealFxWhole
         };
-        props[0] = Some(attached(body, pose, animation::BRANCH_FX_ATTACHMENT));
+        props[0] = Some(attached(body, pose, animation::MEAL_FX_ATTACHMENT));
     }
 
     fn reached(self, pose: Pose, now: Duration) -> bool {
@@ -178,11 +176,9 @@ impl Affection {
     }
 
     /// Возвращает мимику, если другой клип не занимает тело.
-    pub(super) fn pose(&self, now: Duration) -> Option<Pose> {
+    pub(super) fn pose(&self, now: Duration) -> Option<Sample> {
         let start = self.started?;
-        Animation::new(start, animation::HEART_REACTION)
-            .frame_at(now)
-            .map(|frame| frame.pose)
+        Animation::new(start, animation::HEART_REACTION).frame_at(now)
     }
 
     /// Возвращает поднимающееся над головой сердце, пропускающее ввод.
@@ -204,21 +200,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_empty_branch_clears_when_the_pet_swallows() {
+    fn jumping_ahead_to_chewing_or_swallowing_consumes_the_whole_serving() {
         let feeding = Feeding::new(Duration::ZERO);
         let body = Frame {
             origin: Point::new(0, 0),
             pose: Pose::FeedChewSecond,
+            blend: None,
             size: Size::NORMAL,
             mirrored: false,
         };
         let mut chewing = [None; 5];
         feeding.show_props(Duration::from_millis(1430), body, &mut chewing);
-        assert_eq!(chewing[0].unwrap().pose, Pose::BranchFxBare);
+        assert!(chewing[0].is_none());
 
         let mut swallowing = [None; 5];
         let swallow = Duration::from_millis(1510);
-        assert_eq!(feeding.pose(swallow), Some(Pose::FeedSwallow));
+        assert_eq!(
+            feeding.pose(swallow).map(|sample| sample.pose),
+            Some(Pose::FeedSwallow)
+        );
         feeding.show_props(swallow, body, &mut swallowing);
         assert!(swallowing[0].is_none());
     }
@@ -226,18 +226,29 @@ mod tests {
     #[test]
     fn stroking_waits_before_start_and_lingers_after_the_last_movement() {
         let mut stroke = Stroking::new(Duration::from_millis(100));
-        assert_eq!(stroke.pose(Duration::from_millis(250)), Some(Pose::Idle));
         assert_eq!(
-            stroke.pose(Duration::from_millis(270)),
+            stroke
+                .pose(Duration::from_millis(250))
+                .map(|sample| sample.pose),
+            Some(Pose::Idle)
+        );
+        assert_eq!(
+            stroke
+                .pose(Duration::from_millis(270))
+                .map(|sample| sample.pose),
             Some(Pose::PetStrokeNotice)
         );
         assert!(stroke.renew(Duration::from_millis(730)));
         assert_eq!(
-            stroke.pose(Duration::from_millis(1150)),
+            stroke
+                .pose(Duration::from_millis(1150))
+                .map(|sample| sample.pose),
             Some(Pose::PetStrokeEnjoy)
         );
         assert_eq!(
-            stroke.pose(Duration::from_millis(1170)),
+            stroke
+                .pose(Duration::from_millis(1170))
+                .map(|sample| sample.pose),
             Some(Pose::PetStrokeRelease)
         );
         assert!(stroke.pose(Duration::from_millis(1420)).is_none());

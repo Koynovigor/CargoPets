@@ -1,14 +1,14 @@
 use super::*;
 
 #[test]
-fn hiding_an_automatically_launched_plane_clears_its_layers_and_timer() {
+fn hiding_during_the_food_hunt_clears_its_target_and_timer() {
     let mut pet = Pet::new(
         Point::new(700, 744),
         Point::new(4, 4),
         Size::NORMAL,
-        desktop(vec![]),
+        desktop(vec![top(1, 500, 880, 840)]),
     );
-    pet.update(Action::Command(PetCommand::PaperPlane), at(100));
+    pet.update(Action::Command(PetCommand::FoodHunt), at(100));
     assert!(pet.view(at(500)).props[0].is_some());
     assert!(pet.view(at(500)).needs_timer);
     pet.update(Action::SetVisible(false), at(600));
@@ -83,7 +83,7 @@ fn removing_the_monitor_under_a_waiting_game_clears_its_offscreen_targets() {
         Size::NORMAL,
         Desktop::new(primary, vec![secondary], vec![]),
     );
-    pet.update(Action::Command(PetCommand::PaperPlane), at(0));
+    pet.update(Action::Command(PetCommand::FoodHunt), at(0));
     assert!(pet.view(at(0)).activity_active);
     pet.update(
         Action::SetDesktop(Desktop::new(primary, vec![], vec![])),

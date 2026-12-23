@@ -112,6 +112,76 @@ impl Drop for TestOwner {
     }
 }
 
+#[test]
+fn pet_choices_are_named_and_reachable_by_keyboard_and_mouse_in_both_layouts() {
+    let owner = test_owner();
+    let panel = open_full_settings(owner.0);
+    let mut selected = 1;
+    // SAFETY: Все контролы и очередь сообщений созданы на потоке данного теста.
+    unsafe {
+        for width in [390, 816] {
+            let [w, h] = main_extent([width, 320], design::panel_dpi(panel.hwnd)).unwrap();
+            assert_ne!(
+                SetWindowPos(
+                    panel.hwnd,
+                    null_mut(),
+                    0,
+                    0,
+                    w,
+                    h,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+                ),
+                0
+            );
+            SetFocus(GetDlgItem(panel.hwnd, VISIBILITY));
+            for number in 1..=8 {
+                let label = crate::text::wide(&if selected == number {
+                    resource!(format PET_SELECTED, number = number)
+                } else {
+                    resource!(format PET_CHOICE, number = number)
+                });
+                let choice = FindWindowExW(panel.hwnd, null_mut(), w!("BUTTON"), label.as_ptr());
+                assert!(!choice.is_null(), "Нет доступной кнопки {number}");
+                assert!(panel.handle_navigation(&MSG {
+                    hwnd: GetFocus(),
+                    message: WM_KEYDOWN,
+                    wParam: VK_TAB as WPARAM,
+                    ..MSG::default()
+                }));
+                assert_eq!(GetFocus(), choice);
+                let mut bounds = RECT::default();
+                assert_ne!(GetWindowRect(choice, &mut bounds), 0);
+                assert!(bounds.right > bounds.left && bounds.bottom > bounds.top);
+                if width == 390 {
+                    SendMessageW(choice, WM_KEYDOWN, VK_SPACE as WPARAM, 0);
+                    SendMessageW(choice, WM_KEYUP, VK_SPACE as WPARAM, 0);
+                } else {
+                    SendMessageW(choice, WM_LBUTTONDOWN, 1, (18 << 16) | 18);
+                    SendMessageW(choice, WM_LBUTTONUP, 0, (18 << 16) | 18);
+                }
+                let mut queued = MSG::default();
+                assert_ne!(
+                    PeekMessageW(&mut queued, panel.hwnd, MESSAGE, MESSAGE, PM_REMOVE),
+                    0
+                );
+                let Some(Event::SetCharacter(kind)) = panel.event(&queued) else {
+                    panic!("Не получен выбор питомца")
+                };
+                assert_eq!(kind as u32 + 1, number);
+                panel.set_character(kind);
+                selected = number;
+                let mut caption = [0_u16; 128];
+                let length = GetWindowTextW(choice, caption.as_mut_ptr(), caption.len() as i32);
+                assert_eq!(
+                    String::from_utf16_lossy(&caption[..length as usize]),
+                    resource!(format PET_SELECTED, number = number)
+                );
+                assert_eq!(GetFocus(), choice);
+            }
+        }
+    }
+}
+
 fn test_owner() -> TestOwner {
     // SAFETY: Тестовый владелец создаётся на текущем потоке и освобождается после панели.
     let owner = TestOwner(unsafe {
@@ -136,6 +206,7 @@ fn test_owner() -> TestOwner {
 
 fn test_settings() -> Content {
     Content::Settings(Settings {
+        character: crate::windows::plush::Character::default(),
         size: Size::NORMAL,
         reaction_interval: ReactionInterval::DEFAULT,
         reminders: Speech::ALL.map(Speech::default_settings),
@@ -164,6 +235,7 @@ fn open_settings(owner: HWND, content: Content) -> Panel {
             origin: Point::new(0, 0),
             size: Size::NORMAL,
             pose: crate::pet::Pose::Idle,
+            blend: None,
             mirrored: false,
         },
         content,
@@ -221,7 +293,7 @@ fn narrow_settings_scroll_to_a_control_reached_with_tab() {
             0,
         );
         let language = GetDlgItem(panel.hwnd, dashboard::LANGUAGE);
-        for _ in 0..16 {
+        for _ in 0..32 {
             if GetFocus() == language {
                 break;
             }
@@ -1100,7 +1172,7 @@ fn settings_exposes_the_update_button() {
             resource!(wide UPDATE_CHECK),
         );
         assert!(!button.is_null());
-        for _ in 0..16 {
+        for _ in 0..32 {
             if GetFocus() == button {
                 break;
             }
@@ -1162,6 +1234,7 @@ fn pet_announces_an_update_without_stealing_focus_and_accepts_a_click() {
         origin: Point::new(250, 250),
         size: Size::NORMAL,
         pose: crate::pet::Pose::Idle,
+        blend: None,
         mirrored: false,
     };
     let notice = Panel::open_update_notice(owner.0, frame, IconVariant::Amber).unwrap();
@@ -1293,8 +1366,7 @@ fn activities_controls_route_each_command_and_return_to_settings() {
             (resource!(wide FEED), ActivityCommand::Feed),
             (resource!(wide SLEEP), ActivityCommand::Sleep),
             (resource!(wide WINDOW_JUMP), ActivityCommand::WindowJump),
-            (resource!(wide PAPER_PLANE), ActivityCommand::PaperPlane),
-            (resource!(wide HIDDEN_LEAF), ActivityCommand::HiddenLeaf),
+            (resource!(wide FOOD_HUNT), ActivityCommand::FoodHunt),
         ] {
             let button = FindWindowExW(panel.hwnd, null_mut(), w!("BUTTON"), title);
             assert!(!button.is_null());
@@ -1449,6 +1521,7 @@ fn the_attached_panel_has_room_after_scaling_up_on_a_small_monitor() {
     let normal = Frame {
         origin: Point::new(252, 316),
         pose: crate::pet::Pose::Idle,
+        blend: None,
         size: Size::NORMAL,
         mirrored: false,
     };
@@ -1487,7 +1560,7 @@ fn an_action_status_expands_the_panel_and_clearing_it_recovers_the_space() {
     };
     let compact = client_height();
     panel
-        .set_activity_status(resource!(LEAF_UNAVAILABLE))
+        .set_activity_status(resource!(FOOD_UNAVAILABLE))
         .unwrap();
     assert!(
         client_height() > compact,
@@ -1680,6 +1753,7 @@ fn the_attached_panel_keeps_its_position_during_a_size_slider_drag() {
         origin: Point::new(250, 250),
         size: Size::NORMAL,
         pose: crate::pet::Pose::Idle,
+        blend: None,
         mirrored: false,
     };
     let mut panel = Panel::open_for_pet(owner.0, original, IconVariant::Amber).unwrap();

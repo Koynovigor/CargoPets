@@ -4,12 +4,12 @@ use crate::pet::{
     Desktop, PAWS_Y, Point, Size,
     animation::{self, Animation, CLICK_JUMP, LAND_HARD, LAND_SOFT},
     physics::Fall,
-    traversal::{Jump, LeafSite, Walk},
+    traversal::{FoodSite, Jump, Walk},
 };
 
 const HARD_IMPACT_SPEED: f64 = 500.0;
 
-use super::{Motion, Pet, Press};
+use super::{Arrival, Motion, Pet, Press};
 
 impl Pet {
     /// Меняет масштаб и пересчитывает требования к высоте над опорой.
@@ -21,34 +21,26 @@ impl Pet {
         self.desktop.set_headroom(size.scale(PAWS_Y));
         self.press = None;
         self.stroke = None;
-        self.game = None;
-        if matches!(self.motion, Motion::Walk(_) | Motion::LeafWalk(_))
-            || (self.leaf.is_some()
+        if matches!(self.motion, Motion::Walk(_) | Motion::FoodWalk(_))
+            || (self.food.is_some()
                 && matches!(self.motion, Motion::Jump(jump) if !jump.airborne(now)))
         {
             self.motion = Motion::Resting;
         }
-        if let Some(leaf) = &mut self.leaf {
-            leaf.refresh_site(&self.desktop, size, now);
-            leaf.retry(now);
+        if let Some(food) = &mut self.food {
+            food.refresh_site(&self.desktop, size, now);
+            food.retry(now);
         }
     }
 
     /// Переносит контакт и активные маршруты на новый снимок рабочего стола.
     pub(super) fn set_desktop(&mut self, mut desktop: Desktop, now: Duration) {
         desktop.set_headroom(self.size.scale(PAWS_Y));
-        let last_field = self.game.as_ref().map(|_| self.playfield(self.feet));
         let last_feet = self.feet;
         let target_moved = self
-            .leaf
+            .food
             .as_mut()
-            .is_some_and(|leaf| leaf.refresh_site(&desktop, self.size, now));
-        if self.support.is_none() && self.game.is_some() {
-            let (feet, floor) = desktop.ground(self.feet);
-            if feet != self.feet || floor != self.feet.y || desktop.floor_y(feet) != floor {
-                self.game = None;
-            }
-        }
+            .is_some_and(|food| food.refresh_site(&desktop, self.size, now));
         if self.visible
             && !matches!(self.press, Some(Press::Dragging(_) | Press::Pending { .. }))
             // После отрыва исходное окно уже не сдвигает траекторию.
@@ -62,8 +54,7 @@ impl Pet {
                         .flatten();
                     self.motion = plan.map_or(Motion::Resting, Motion::Jump);
                 } else if translated.position != self.feet
-                    && self.game.is_none()
-                    && self.leaf.is_none()
+                    && self.food.is_none()
                     && !matches!(
                         self.motion,
                         Motion::Sleeping(_) | Motion::Stroking(_) | Motion::Walk(_)
@@ -72,14 +63,20 @@ impl Pet {
                     && !matches!(self.motion, Motion::Reaction(reaction)
                         | Motion::Landing { animation: reaction, .. } if reaction.frame_at(now).is_some())
                 {
-                    let moved_left = translated.position.x < self.feet.x;
-                    self.motion =
-                        Motion::Riding(Animation::new(now, animation::WINDOW_RIDE), moved_left);
+                    let moving_left = translated.position.x < self.feet.x;
+                    let vertical = translated.position.x == self.feet.x;
+                    self.motion = match self.motion {
+                        Motion::Riding(clip, mirrored) if now < clip.ends_at() => {
+                            Motion::Riding(clip, if vertical { mirrored } else { moving_left })
+                        }
+                        _ => {
+                            Motion::Riding(Animation::new(now, animation::WINDOW_RIDE), moving_left)
+                        }
+                    };
                 }
                 self.feet = translated.position;
                 self.support = Some(translated);
             } else {
-                self.game = None;
                 self.affection.interrupt(true);
                 self.motion = Motion::Falling(
                     Fall::new(self.feet.y, now),
@@ -98,18 +95,25 @@ impl Pet {
             self.motion = plan.map_or(Motion::Resting, Motion::Jump);
         }
         self.desktop = desktop;
-        if let Some(old) = last_field
-            && let Some(game) = self.game.take()
+        if self
+            .food
+            .as_ref()
+            .is_some_and(|food| !self.desktop.contains_feet(food.site().position))
         {
-            let field = self.playfield(self.feet);
-            self.game = game.relocated(old, field);
+            self.food = None;
+            if matches!(self.press, Some(Press::Food { .. })) {
+                self.press = None;
+            }
+            if matches!(self.motion, Motion::FoodWalk(_)) {
+                self.motion = Motion::Resting;
+            }
         }
-        if let Motion::LeafWalk(walk) = self.motion
+        if let Motion::FoodWalk(walk) = self.motion
             && (target_moved
                 || last_feet != self.feet
                 || !walk.can_continue(
                     &self.desktop,
-                    LeafSite {
+                    FoodSite {
                         position: self.feet,
                         support: self.support,
                     },
@@ -117,12 +121,12 @@ impl Pet {
         {
             self.motion = Motion::Resting;
         }
-        if let Some(leaf) = &mut self.leaf
-            && (leaf.site().position != self.feet
-                || leaf.site().support.map(|support| support.id)
+        if let Some(food) = &mut self.food
+            && (food.site().position != self.feet
+                || food.site().support.map(|support| support.id)
                     != self.support.map(|support| support.id))
         {
-            leaf.retry(now);
+            food.retry(now);
         }
     }
 
@@ -132,7 +136,7 @@ impl Pet {
             || self
                 .press
                 .as_ref()
-                .is_some_and(|press| !matches!(press, Press::Leaf { .. }))
+                .is_some_and(|press| !matches!(press, Press::Food { .. }))
         {
             return;
         }
@@ -145,12 +149,18 @@ impl Pet {
             if let Some((contact, fall)) = jump.advance(&self.desktop, now) {
                 self.feet = contact;
                 self.support = self.desktop.support_at(contact);
-                self.land(fall, contact.y, false);
+                self.land(
+                    fall,
+                    contact.y,
+                    Arrival::Jump {
+                        mirrored: jump.mirrored(now),
+                    },
+                );
                 return;
             }
             self.feet = jump.feet(now);
             let on_display = if airborne {
-                self.desktop.contains_flight_feet(self.feet)
+                self.desktop.contains_feet(self.feet)
             } else {
                 self.support = self.desktop.support_at(self.feet);
                 self.desktop.ground(self.feet).0 == self.feet
@@ -177,7 +187,7 @@ impl Pet {
         }
         if self.feet.y == landing_y {
             if let Motion::Falling(fall, _) = self.motion {
-                self.land(fall, landing_y, true);
+                self.land(fall, landing_y, Arrival::Fall);
             }
             self.support = self.desktop.support_at(self.feet);
             return;
@@ -185,9 +195,8 @@ impl Pet {
 
         let Motion::Falling(fall, _) = self.motion else {
             self.support = None;
-            self.game = None;
-            let (_, lift, _, _) = self.presentation(now);
-            self.feet.y -= self.size.scale(lift);
+            let (sample, _, _) = self.presentation(now);
+            self.feet.y -= self.size.scale(sample.lift);
             let (feet, _) = self.desktop.ground(self.feet);
             self.feet = feet;
             self.affection.interrupt(true);
@@ -197,12 +206,12 @@ impl Pet {
         // Ограничиваем весь пройденный отрезок первой опорой даже при редких тиках.
         self.feet.y = fall.y_at(now).min(landing_y);
         if self.feet.y == landing_y {
-            self.land(fall, landing_y, true);
+            self.land(fall, landing_y, Arrival::Fall);
             self.support = self.desktop.support_at(self.feet);
         }
     }
 
-    fn land(&mut self, fall: Fall, y: i32, walk_after: bool) {
+    fn land(&mut self, fall: Fall, y: i32, arrival: Arrival) {
         let (contact, speed) = fall.impact_at(y);
         let frames = if speed >= HARD_IMPACT_SPEED {
             LAND_HARD
@@ -213,7 +222,7 @@ impl Pet {
         self.affection.after(landing.ends_at());
         self.motion = Motion::Landing {
             animation: landing,
-            walk_after,
+            arrival,
         };
     }
 
@@ -228,8 +237,7 @@ impl Pet {
         self.jump_pending = false;
         self.stroke = None;
         self.affection.interrupt(true);
-        self.game = None;
-        self.leaf = None;
+        self.food = None;
         self.restore_stretch = false;
         self.motion = Jump::new(&self.desktop, self.feet, self.support, self.size, now)
             .map_or_else(
@@ -240,17 +248,14 @@ impl Pet {
 
     /// Продвигает прогулку или начинает её по окончании реакции на посадку.
     pub(super) fn advance_window_activity(&mut self, now: Duration) {
-        if let Motion::Landing {
-            animation,
-            walk_after,
-        } = self.motion
+        if let Motion::Landing { animation, arrival } = self.motion
             && animation.ends_at() <= now
             && !self.restore_stretch
         {
             let start = animation.ends_at();
             self.motion = Motion::Resting;
-            if walk_after
-                && self.leaf.is_none()
+            if matches!(arrival, Arrival::Fall)
+                && self.food.is_none()
                 && start >= self.walk_allowed_at
                 && let Some(support) = self.support
                 && let Some(walk) = Walk::new(support, self.size, start)

@@ -13,20 +13,22 @@ use windows_sys::{
         },
         System::SystemServices::SS_RIGHT,
         UI::{
+            Accessibility::NotifyWinEvent,
             Controls::{BST_CHECKED, SetScrollInfo},
             Input::KeyboardAndMouse::{EnableWindow, GetFocus},
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::{
                 BM_SETCHECK, BS_AUTOCHECKBOX, BS_MULTILINE, BeginDeferWindowPos, CB_ADDSTRING,
                 CB_ERR, CB_SETCURSEL, CB_SETITEMDATA, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
-                CBS_OWNERDRAWFIXED, DeferWindowPos, EndDeferWindowPos, GWLP_USERDATA,
-                GetClientRect, GetDlgItem, GetScrollInfo, GetWindowRect, IsChild, MINMAXINFO,
-                SB_BOTTOM, SB_CTL, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP,
-                SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SBS_VERT, SCROLLINFO, SIF_ALL,
-                SIF_DISABLENOSCROLL, SWP_NOACTIVATE, SWP_NOREDRAW, SWP_NOZORDER, SendMessageW,
-                SetWindowLongPtrW, SetWindowPos, WM_DPICHANGED, WM_GETMINMAXINFO, WM_MOUSEWHEEL,
-                WM_NCDESTROY, WM_PAINT, WM_PRINTCLIENT, WM_SETFONT, WM_SIZE, WM_VSCROLL,
-                WS_DISABLED, WS_TABSTOP, WS_VSCROLL,
+                CBS_OWNERDRAWFIXED, CHILDID_SELF, DeferWindowPos, EVENT_OBJECT_NAMECHANGE,
+                EndDeferWindowPos, GWLP_USERDATA, GetClientRect, GetDlgItem, GetScrollInfo,
+                GetWindowRect, IsChild, MINMAXINFO, OBJID_CLIENT, SB_BOTTOM, SB_CTL, SB_LINEDOWN,
+                SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP,
+                SBS_VERT, SCROLLINFO, SIF_ALL, SIF_DISABLENOSCROLL, SWP_NOACTIVATE, SWP_NOREDRAW,
+                SWP_NOZORDER, SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+                WM_DPICHANGED, WM_GETMINMAXINFO, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT,
+                WM_PRINTCLIENT, WM_SETFONT, WM_SIZE, WM_VSCROLL, WS_DISABLED, WS_TABSTOP,
+                WS_VSCROLL,
             },
         },
     },
@@ -36,7 +38,7 @@ use windows_sys::{
 use crate::{
     pet::{InactivityTimeout, ReactionInterval, ReminderSettings, Size, Speech},
     text::{Locale, resource, wide},
-    windows::{brand::IconVariant, diagnostics, update::Status as UpdateStatus},
+    windows::{brand::IconVariant, diagnostics, plush::Character, update::Status as UpdateStatus},
 };
 
 use super::{
@@ -88,10 +90,57 @@ pub(super) const NOTIFICATIONS: i32 = 71;
 pub(super) const SCROLLBAR: i32 = 72;
 /// Флажок паузы напоминаний при отсутствии ввода.
 pub(super) const INACTIVITY_TOGGLE: i32 = 73;
+const PET_FIRST: i32 = 80;
+const TILE_HEIGHT: i32 = 60;
+const TILE_GAP: i32 = 6;
+
+/// Находит вариант по идентификатору кнопки миниатюры.
+pub(super) fn character(id: i32) -> Option<Character> {
+    Character::ALL
+        .get(id.checked_sub(PET_FIRST)? as usize)
+        .copied()
+}
+
+/// Синхронизирует выделение без переноса фокуса.
+pub(super) fn select_character(parent: HWND, selected: Character) {
+    for (index, kind) in Character::ALL.into_iter().enumerate() {
+        // SAFETY: В пользовательском поле кнопки храним только числовой флаг выбора.
+        unsafe {
+            let button = GetDlgItem(parent, PET_FIRST + index as i32);
+            if !button.is_null() {
+                let value = isize::from(selected == kind);
+                if SetWindowLongPtrW(button, GWLP_USERDATA, value) != value {
+                    let caption = if kind == selected {
+                        resource!(format PET_SELECTED, number = index + 1)
+                    } else {
+                        resource!(format PET_CHOICE, number = index + 1)
+                    };
+                    if SetWindowTextW(button, wide(&caption).as_ptr()) == 0 {
+                        diagnostics::failure(
+                            "settings.pet-label",
+                            &last_error(resource!(ERROR_PANEL_UPDATE)),
+                        );
+                    } else {
+                        NotifyWinEvent(
+                            EVENT_OBJECT_NAMECHANGE,
+                            button,
+                            OBJID_CLIENT,
+                            CHILDID_SELF as i32,
+                        );
+                    }
+                    windows_sys::Win32::Graphics::Gdi::InvalidateRect(button, null(), 0);
+                }
+            }
+        }
+    }
+}
+
 const SCROLLBAR_WIDTH: i32 = 18;
 
 /// Параметры, отображаемые в основном окне.
 pub(in crate::windows) struct Settings {
+    /// Оформление активного питомца.
+    pub(in crate::windows) character: Character,
     /// Текущий масштаб питомца.
     pub(in crate::windows) size: Size,
     /// Период анимаций питомца.
@@ -172,6 +221,15 @@ pub(super) fn install(
         0,
         CONTROL_BOUNDS,
     )?;
+    for index in 0..Character::ALL.len() {
+        layout.button(
+            &resource!(format PET_CHOICE, number = index + 1),
+            PET_FIRST + index as i32,
+            0,
+            CONTROL_BOUNDS,
+        )?;
+    }
+    select_character(layout.parent, settings.character);
     label(resource!(SECTION_REMINDERS), REMINDERS_SECTION, 0)?;
     for (kind, reminder) in Speech::ALL.into_iter().zip(settings.reminders) {
         let (heading, toggle, title, caption) = match kind {
@@ -320,7 +378,7 @@ impl LayoutBounds {
         let hero_height = 104.max(66 + description_height);
         let body = hero_height + 36;
         let reaction_height = wrapped(resource!(REACTION_INTERVAL), left - 72, 26);
-        let pet_bottom = body + 242 + reaction_height;
+        let pet_bottom = body + 242 + reaction_height + 2 * (TILE_HEIGHT + TILE_GAP);
         let reminder_y = if columns { body } else { pet_bottom + GAP };
         let reminder_x = if columns { edge + left + GAP } else { edge };
         let reminder_rows = [
@@ -374,7 +432,7 @@ impl LayoutBounds {
         self.app_y + if self.columns { 152 } else { 228 }
     }
 
-    fn controls(self) -> [(i32, [i32; 4]); 31] {
+    fn controls(self) -> impl Iterator<Item = (i32, [i32; 4])> + Clone {
         let [x, y, pet_width] = self.pet;
         let [rx, ry, rw] = self.reminders;
         let (sx, sv) = Slider::Size.ids();
@@ -456,6 +514,21 @@ impl LayoutBounds {
             (UPDATE_BUTTON, [other_x, other_y, app_width, ROW]),
             (LICENSE, [other_x, other_y + 42, app_width, ROW]),
         ]
+        .into_iter()
+        .chain((0..Character::ALL.len() as i32).map(move |index| {
+            let column = index % 4;
+            let edge = |i: i32| x + (pet_width + TILE_GAP) * i / 4;
+            let top = reaction_track + 127 + TILE_GAP + index / 4 * (TILE_HEIGHT + TILE_GAP);
+            (
+                PET_FIRST + index,
+                [
+                    edge(column),
+                    top,
+                    edge(column + 1) - edge(column) - TILE_GAP,
+                    TILE_HEIGHT,
+                ],
+            )
+        }))
     }
 }
 

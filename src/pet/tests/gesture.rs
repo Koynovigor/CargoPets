@@ -56,6 +56,22 @@ fn the_minimum_and_maximum_scales_produce_drawable_frames() {
 }
 
 #[test]
+fn a_click_progresses_between_key_poses_even_when_ticks_are_skipped() {
+    let mut pet = seated(Point::new(700, 500));
+    let grab = Point::new(750, 600);
+    pet.update(Action::Press(grab), at(0));
+    pet.update(Action::Release(grab), at(10));
+    let first = pet.view(at(24)).frame;
+    let later = pet.view(at(90)).frame;
+    assert_ne!(first, later);
+    assert_eq!(first.origin, later.origin);
+    assert!(pet.view(at(130)).frame.origin.y > pet.view(at(160)).frame.origin.y);
+    let settled = pet.view(at(650));
+    assert_eq!(settled.frame.origin, Point::new(700, 500));
+    assert!(!settled.needs_timer);
+}
+
+#[test]
 fn short_click_plays_each_pose_and_returns_to_the_same_spot() {
     let origin = Point::new(700, 500);
     let mut pet = seated(origin);
@@ -71,15 +87,11 @@ fn short_click_plays_each_pose_and_returns_to_the_same_spot() {
         (620, Pose::Recovery, 500),
         (750, Pose::Idle, 500),
     ] {
-        assert_eq!(
-            pet.view(at(now)).frame,
-            Frame {
-                origin: Point::new(700, y),
-                pose,
-                size: Size::NORMAL,
-                mirrored: false,
-            }
-        );
+        let frame = pet.view(at(now)).frame;
+        assert_eq!(frame.origin, Point::new(700, y));
+        assert_eq!(frame.pose, pose);
+        assert_eq!(frame.size, Size::NORMAL);
+        assert!(!frame.mirrored);
     }
 }
 
@@ -95,6 +107,7 @@ fn movement_below_the_drag_threshold_keeps_the_pet_still() {
         Frame {
             origin,
             pose: Pose::Idle,
+            blend: None,
             size: Size::NORMAL,
             mirrored: false,
         }
@@ -124,6 +137,27 @@ fn a_moving_pointer_runs_then_brakes_to_a_static_grab() {
     assert_eq!(holding.frame.origin, running.frame.origin);
     assert!(!holding.needs_timer);
     assert_eq!(holding.frame, pet.view(at(850)).frame);
+}
+
+#[test]
+fn a_horizontal_reversal_faces_the_new_direction_through_turn_and_braking() {
+    for sign in [-1, 1] {
+        let mut pet = seated(Point::new(600, 500));
+        let mut x = 665;
+        pet.update(Action::Press(Point::new(x, 570)), at(0));
+        x -= sign * 48;
+        pet.update(Action::Move(Point::new(x, 570)), at(40));
+        assert_eq!(pet.view(at(40)).frame.mirrored, sign > 0);
+        for ms in [70, 120, 170, 220, 270] {
+            x += sign * 24;
+            pet.update(Action::Move(Point::new(x, 570)), at(ms));
+            assert_eq!(pet.view(at(ms)).frame.mirrored, sign < 0, "{ms}");
+        }
+        for ms in [390, 800] {
+            assert_eq!(pet.view(at(ms)).frame.mirrored, sign < 0);
+        }
+        assert!(!pet.view(at(800)).needs_timer);
+    }
 }
 
 #[test]
@@ -310,6 +344,7 @@ fn a_drag_can_return_to_its_start_without_becoming_a_click() {
         Frame {
             origin,
             pose: Pose::Idle,
+            blend: None,
             size: Size::NORMAL,
             mirrored: false,
         }

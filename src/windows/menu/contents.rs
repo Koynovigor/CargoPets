@@ -38,13 +38,12 @@ const GAP: i32 = 4;
 const TRACK_HEIGHT: i32 = 40;
 const SLIDER_PADDING: i32 = 2 + GAP + TRACK_HEIGHT + GAP;
 
-fn activity_entries() -> [(ActivityCommand, &'static str); 5] {
+fn activity_entries() -> [(ActivityCommand, &'static str); 4] {
     [
         (ActivityCommand::Feed, resource!(FEED)),
         (ActivityCommand::Sleep, resource!(SLEEP)),
         (ActivityCommand::WindowJump, resource!(WINDOW_JUMP)),
-        (ActivityCommand::PaperPlane, resource!(PAPER_PLANE)),
-        (ActivityCommand::HiddenLeaf, resource!(HIDDEN_LEAF)),
+        (ActivityCommand::FoodHunt, resource!(FOOD_HUNT)),
     ]
 }
 
@@ -179,12 +178,11 @@ impl PageSizes {
                 &activity_labels,
                 0,
             );
-            let status_height = [resource!(PLANE_UNAVAILABLE), resource!(LEAF_UNAVAILABLE)]
-                .into_iter()
-                .map(|text| measure.wrapped_height(labels, text, activities.status_width()))
-                .max()
-                .unwrap_or(0)
-                + 2 * GAP;
+            let status_height = measure.wrapped_height(
+                labels,
+                resource!(FOOD_UNAVAILABLE),
+                activities.status_width(),
+            ) + 2 * GAP;
             Ok(Self {
                 activities,
                 quick_settings,

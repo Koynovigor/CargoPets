@@ -26,6 +26,7 @@ use windows_sys::Win32::{
 use crate::{
     pet::{InactivityTimeout, ReactionInterval, ReminderSettings, Size, Speech},
     text::Locale,
+    windows::plush::Character,
 };
 
 use super::{
@@ -59,6 +60,7 @@ const REMINDER_INTERVAL: usize = 0x800;
 const REMINDER_TOGGLE: usize = 0x1000;
 const LANGUAGE_CHOICE: usize = 0x2000;
 const INACTIVITY_MESSAGE: usize = 0x4000;
+const CHARACTER_CHOICE: usize = 0x8000;
 const EYE_REMINDER: usize = 0x80;
 /// Сообщение с действием контрола и HWND отправителя.
 pub(super) const MESSAGE: u32 = WM_APP + 1;
@@ -81,6 +83,8 @@ pub(in crate::windows) enum Event {
     SetInactivityPause(bool),
     /// Меняет отправку системных уведомлений о перерывах.
     SetNotifications(bool),
+    /// Выбирает оформление питомца в основном окне.
+    SetCharacter(Character),
     /// Выбирает язык интерфейса или использование языка Windows.
     SetLanguage(Option<Locale>),
     /// Открывает условия лицензии.
@@ -115,29 +119,21 @@ pub(in crate::windows) enum Event {
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
 pub(in crate::windows) enum ActivityCommand {
-    /// Кормит питомца листом.
+    /// Предлагает питомцу его угощение.
     Feed = 20,
     /// Укладывает питомца спать.
     Sleep,
     /// Запрашивает прыжок на кромку другого окна.
     WindowJump,
-    /// Начинает игру с бумажным самолётиком.
-    PaperPlane,
-    /// Начинает игру со спрятанным листом.
-    HiddenLeaf,
+    /// Запускает поиск угощения.
+    FoodHunt,
 }
 
 impl ActivityCommand {
     fn from_control(id: i32) -> Option<Self> {
-        [
-            Self::Feed,
-            Self::Sleep,
-            Self::WindowJump,
-            Self::PaperPlane,
-            Self::HiddenLeaf,
-        ]
-        .into_iter()
-        .find(|&command| command as i32 == id)
+        [Self::Feed, Self::Sleep, Self::WindowJump, Self::FoodHunt]
+            .into_iter()
+            .find(|&command| command as i32 == id)
     }
 }
 
@@ -161,6 +157,10 @@ pub(super) fn event(window: HWND, message: &MSG) -> Option<Event> {
             NOTIFICATIONS_ENABLED => Some(Event::SetNotifications(true)),
             INACTIVITY_PAUSE_DISABLED => Some(Event::SetInactivityPause(false)),
             INACTIVITY_PAUSE_ENABLED => Some(Event::SetInactivityPause(true)),
+            value if value & CHARACTER_CHOICE != 0 => {
+                let code = u32::try_from(value ^ CHARACTER_CHOICE).ok()?;
+                Character::from_code(code).map(Event::SetCharacter)
+            }
             value if value & INACTIVITY_MESSAGE != 0 => {
                 let minutes = (value ^ INACTIVITY_MESSAGE) as u32;
                 (InactivityTimeout::MIN_MINUTES..=InactivityTimeout::MAX_MINUTES)
@@ -348,6 +348,10 @@ pub(super) unsafe extern "system" fn panel_proc(
             if notification != BN_CLICKED {
                 return 0;
             }
+            if let Some(character) = dashboard::character(id) {
+                post(hwnd, CHARACTER_CHOICE | character as usize);
+                return 0;
+            }
             match id {
                 AUTOSTART => post(hwnd, TOGGLE),
                 ICON_BUTTON => post(hwnd, TOGGLE_ICON),
@@ -458,6 +462,8 @@ pub(super) unsafe extern "system" fn panel_proc(
             let item = unsafe { &*(lparam as *const DRAWITEMSTRUCT) };
             if item.CtlType == ODT_COMBOBOX {
                 combo_skin::paint_item(item);
+            } else if let Some(character) = dashboard::character(item.CtlID as i32) {
+                design::paint_character(item, character);
             } else {
                 design::paint_button(item, item.CtlID == PRIMARY_UPDATE_BUTTON as u32);
             }
