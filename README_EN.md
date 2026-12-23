@@ -1,25 +1,107 @@
-# CargoPets
+<h1 align="center">
+  <img src="assets/brand/cargopets-amber.png" width="44" align="middle" alt="">
+  &nbsp;CargoPets&nbsp;
+  <img src="assets/brand/cargopets-purple.png" width="44" align="middle" alt="">
+</h1>
 
-[Русский](README.md)
+<p align="center">
+  <a href="README.md" lang="ru">Русский</a> · <strong>English</strong>
+</p>
 
-CargoPets brings a pet to your Windows desktop.
-It hops between windows, plays with you, and reminds you to take breaks.
+<p align="center">
+  Choose one of eight pets for your Windows desktop.<br>
+  Your pet hops between windows, plays with you, and reminds you to take breaks.
+</p>
 
-**For personal, noncommercial use only.** [License terms](LICENSE)
+<p align="center">
+  <strong>For personal, noncommercial use only.</strong>
+  <a href="LICENSE">License&nbsp;terms</a>
+</p>
 
-<p>
-  <img alt="CargoPets" src="assets/brand/cargopets-amber.png" width="30%"/>
-  <img alt="CargoPets" src="assets/brand/cargopets-purple.png" width="30%"/>
+<p align="center">
+  <img src="docs/previews/companions.gif" width="576" alt="Eight pets take turns jumping and reacting to gentle strokes">
 </p>
 
 ## Installation
 
 CargoPets runs on **Windows 11** and **Windows 10 version 1703 or later**.
 
-[![Download the Windows x64 CargoPets installer](https://img.shields.io/badge/Download-CargoPets%20for%20Windows%20x64-2767C7?style=for-the-badge)](https://github.com/Koynovigor/CargoPets/releases/latest/download/CargoPets-Setup-x64.exe)
+| Windows x64 | How to get started |
+| --- | --- |
+| **[Download the installer](https://github.com/Koynovigor/CargoPets/releases/latest/download/CargoPets-Setup-x64.exe)** | Open the downloaded file and follow the prompts. |
+| **[Download the ZIP](https://github.com/Koynovigor/CargoPets/releases/latest/download/CargoPets-windows-x64.zip)** | Extract the archive and run `CargoPets.exe` without installing it. |
 
-To run CargoPets without installing it, extract the archive and open `CargoPets.exe`.
-[Download the portable ZIP for Windows x64](https://github.com/Koynovigor/CargoPets/releases/latest/download/CargoPets-windows-x64.zip)
+These animations show the version in this branch.
+Pets and actions may vary in the [latest release](https://github.com/Koynovigor/CargoPets/releases/latest).
+
+## Choose your pet
+
+Launch CargoPets to see your pet on the desktop and choose its appearance in settings.
+Click a thumbnail or use <kbd>Tab</kbd> to focus it and press <kbd>Space</kbd>.
+Your pet changes immediately and CargoPets remembers your choice.
+
+Close settings to leave your pet on the desktop.
+Open CargoPets again to bring back settings.
+If you enable **Start with Windows**, only your pet and the tray icon appear when you sign in.
+
+## Controls
+
+| Action | Mouse control |
+| --- | --- |
+| Jump or wake up | Left-click your pet. |
+| Stroke your pet | Move the pointer across your pet three times. |
+| Move your pet to another window or monitor | Hold the left mouse button, drag your pet, and release. |
+| Open the **Actions** menu | Right-click your pet. |
+| Bring back a hidden pet | Left-click the tray icon. |
+| Open the app menu | Right-click the tray icon. |
+
+The tray menu includes **Open**, **Settings**, **Hide**, **Restart**, and **Close**.
+
+### Jumping and sleeping
+
+Choose **Jump between windows** from the **Actions** menu.
+If there’s no suitable window nearby, your pet jumps in place.
+Your pet moves with the window it’s sitting on.
+
+Your pet sometimes jumps and stretches on its own.
+Choose **Put to sleep** to watch it yawn, tuck in its paws, and doze off.
+One click wakes it up.
+
+<p align="center">
+  <img src="docs/previews/motion.gif" width="576" alt="Two pets approach treats from opposite directions while the pets below yawn, fall asleep, and wake up">
+</p>
+
+### Feeding
+
+Each pet has a favorite treat.
+Choose **Feed** and watch your pet finish its portion in two bites.
+
+<p align="center">
+  <img src="docs/previews/feeding.gif" width="576" alt="The pets take a bite of their food, chew, and finish what’s left">
+</p>
+
+### Find a treat
+
+Choose **Find a treat** to send your pet looking for food.
+Try dragging the treat to the top edge of another window.
+Your pet will look for a new route and sniff the treat before taking a bite.
+
+<p align="center">
+  <img src="docs/previews/hunt.gif" width="576" alt="Eight pets approach their treats, sniff them, and eat them">
+</p>
+
+## Break reminders
+
+By default, your pet reminds you to rest your eyes **every 20 minutes** and stretch **once an hour**.
+Reminders appear in a bubble beside your pet.
+Set each interval to 1–120 minutes or turn either reminder off.
+You can also enable Windows notifications in settings.
+
+## Feedback
+
+Report bugs and suggest improvements on [GitHub Issues](https://github.com/Koynovigor/CargoPets/issues).
+For bug reports, include your Windows version, steps to reproduce the bug, and the expected result.
+If CargoPets fails, check `CargoPets.log` beside `CargoPets.exe` for details.
 
 ## License
 
@@ -27,38 +109,3 @@ You may download, build, and run CargoPets for personal, noncommercial use only.
 You may modify the source code locally for your own use.
 Commercial use and redistribution of original or modified copies are prohibited.
 See [LICENSE](LICENSE) for the full terms.
-
-## Controls
-
-Opening CargoPets shows the pet and its settings.
-Click any of the eight thumbnails or use Tab and Space to choose one.
-The change takes effect immediately and CargoPets remembers your choice.
-Closing settings leaves the pet on the desktop.
-If you enable automatic startup, only the pet and the tray icon appear when you sign in to Windows.
-Open CargoPets again to bring back settings.
-
-| Action | Result |
-| --- | --- |
-| Left-click the pet | The pet jumps or wakes up. |
-| Drag with the left mouse button | The pet follows the pointer across monitors and lands when you let go. |
-| Move the pointer over the pet three times | The pet reacts to being stroked. |
-| Right-click the pet | Opens the **Actions** menu. |
-| Left-click the tray icon | Brings back the hidden pet. |
-| Right-click the tray icon | Opens a menu with **Open**, **Settings**, **Hide**, **Restart**, and **Close**. |
-
-Use the **Actions** menu to feed the pet, put it to sleep, or choose **Jump between windows** or **Find a treat**.
-Each pet has its own treat. Choose **Feed** to see the pet eat it in two bites.
-In **Find a treat**, drag the food to another window edge and the pet will look for a new route to it.
-The pet moves with the window it is standing on.
-When idle, it jumps and stretches on its own.
-
-### Break reminders
-
-Stretch and eye break reminders appear in a bubble beside the pet.
-You can set each interval to 1–120 minutes or turn either reminder off.
-
-## Feedback
-
-Report bugs and suggest improvements on [GitHub Issues](https://github.com/Koynovigor/CargoPets/issues).
-For bug reports, include your Windows version, steps to reproduce the bug, and the expected result.
-If CargoPets fails, check `CargoPets.log` beside `CargoPets.exe` for details.
